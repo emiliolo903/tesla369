@@ -18333,6 +18333,173 @@ async function RD84_estadoRobot() {
         crearPanel();
     }
 })();
+/* =========================================================
+   BLOQUE 6 — CONEXIÓN NO INVASIVA CON CARGA MANUAL V48
+   ========================================================= */
+(function RD84_CONECTAR_CARGA_MANUAL() {
+    if (typeof window === "undefined") return;
+
+    function enganchar() {
+        if (window.__RD84_CARGA_MANUAL_ENGANCHADA) return;
+
+        if (typeof window.guardarCargaManualV48 !== "function") return;
+
+        const original = window.guardarCargaManualV48;
+
+        window.guardarCargaManualV48 = async function(...args) {
+            let antes = [];
+
+            try {
+                if (
+                    typeof abrirBaseV48 === "function" &&
+                    typeof leerV48 === "function" &&
+                    typeof STORES_V48 !== "undefined"
+                ) {
+                    await abrirBaseV48();
+                    antes = await leerV48(STORES_V48.historico) || [];
+                }
+            } catch(e) {
+                console.warn("RD84: no se pudo leer conteo previo", e);
+            }
+
+            const turno =
+                document.getElementById("turnoCarga")?.value || "";
+
+            // V48 guarda fecha con toISOString(), usamos el mismo formato.
+            const fecha = new Date().toISOString().slice(0,10);
+
+            const claveRegistro = r => [
+                String(r.fecha || "").slice(0,10),
+                RD84_normalizar(r.turno),
+                RD84_normalizar(r.provincia),
+                String(r.numero || ""),
+                String(r.origen || "")
+            ].join("|");
+
+            const conteoAntes = new Map();
+
+            antes.forEach(r => {
+                const clave = claveRegistro(r);
+                conteoAntes.set(
+                    clave,
+                    (conteoAntes.get(clave) || 0) + 1
+                );
+            });
+
+            // Primero se ejecuta la función original de V48.
+            const retorno = await original.apply(this, args);
+
+            try {
+                if (
+                    typeof abrirBaseV48 !== "function" ||
+                    typeof leerV48 !== "function" ||
+                    typeof STORES_V48 === "undefined"
+                ) return retorno;
+
+                await abrirBaseV48();
+
+                const despues =
+                    await leerV48(STORES_V48.historico) || [];
+
+                const usados = new Map();
+
+                const nuevos = despues.filter(r => {
+                    const clave = claveRegistro(r);
+                    const total = (usados.get(clave) || 0) + 1;
+
+                    usados.set(clave, total);
+
+                    return total > (conteoAntes.get(clave) || 0) &&
+                        String(r.fecha || "").slice(0,10) === fecha &&
+                        RD84_normalizar(r.turno) === RD84_normalizar(turno) &&
+                        RD84_PROVINCIAS.includes(
+                            RD84_normalizar(r.provincia)
+                        ) &&
+                        /^\d{4}$/.test(String(r.numero || ""));
+                });
+
+                if (!nuevos.length) {
+                    console.info(
+                        "RD84: no se detectaron nuevos resultados válidos."
+                    );
+                    return retorno;
+                }
+
+                await RD84_abrirBase();
+
+                // Audita la predicción del turno recién cargado.
+                const audit =
+                    await RD84_auditarPredicciones(fecha, turno);
+
+                // Genera la predicción del turno siguiente.
+                const siguiente = RD84_siguienteTurno(turno);
+
+                const fechaSiguiente =
+                    RD84_fechaObjetivoSiguiente(fecha, turno);
+
+                let pred = null;
+
+                if (siguiente) {
+                    pred = await RD84_generarPrediccionGlobal(
+                        siguiente,
+                        fechaSiguiente
+                    );
+                }
+
+                const salida =
+                    document.getElementById("RD84_SALIDA");
+
+                if (salida) {
+                    salida.textContent = JSON.stringify({
+                        cargaDetectada: true,
+                        turnoGuardado: turno,
+                        registrosNuevos: nuevos.length,
+                        auditoriaTurnoAnterior: audit,
+                        siguientePrediccion: pred,
+                        nota:
+                            "La carga original V48 se ejecutó primero; el Robot trabaja después sobre los registros guardados."
+                    }, null, 2);
+                }
+
+                console.log("RD84: carga manual procesada", {
+                    turno,
+                    nuevos: nuevos.length,
+                    audit,
+                    pred
+                });
+
+            } catch(e) {
+                console.error(
+                    "RD84: error en integración posterior a carga manual",
+                    e
+                );
+
+                const salida =
+                    document.getElementById("RD84_SALIDA");
+
+                if (salida) {
+                    salida.textContent =
+                        "La carga V48 terminó. El Robot tuvo un error posterior: " +
+                        (e.message || e);
+                }
+            }
+
+            return retorno;
+        };
+
+        window.__RD84_CARGA_MANUAL_ENGANCHADA = true;
+
+        console.log(
+            "RD84: conexión no invasiva con guardarCargaManualV48 instalada."
+        );
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", enganchar, { once: true });
+    } else {
+        enganchar();
+    }
+})();
     
 </script> 
     

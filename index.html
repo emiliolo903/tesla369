@@ -18184,173 +18184,435 @@ async function RD84_estadoRobot() {
         crearPanel();
     }
 })();
-/* =========================================================
-   BLOQUE 6 — CONEXIÓN NO INVASIVA CON CARGA MANUAL V48
-   ========================================================= */
-(function RD84_CONECTAR_CARGA_MANUAL() {
-    if (typeof window === "undefined") return;
 
-    function enganchar() {
-        if (window.__RD84_CARGA_MANUAL_ENGANCHADA) return;
+//////////////////////////////////////////////////////
+// EMI TESLA PRO - ROBOT DIRECTOR IA
+// BLOQUE 6: APRENDIZAJE REAL DE TODA LA BASE HISTORICA
+// PEGAR DESPUES DEL BLOQUE 5
+//////////////////////////////////////////////////////
 
-        if (typeof window.guardarCargaManualV48 !== "function") return;
+// FECHAS: YYYY-MM-DD, DD/MM/YYYY o ISO
+function RD84_fechaValor(fecha) {
+    if (!fecha) return 0;
 
-        const original = window.guardarCargaManualV48;
+    const f = String(fecha).trim();
 
-        window.guardarCargaManualV48 = async function(...args) {
-            let antes = [];
+    let m = f.match(/^(\d{4})-(\d{2})-(\d{2})/);
 
-            try {
-                if (
-                    typeof abrirBaseV48 === "function" &&
-                    typeof leerV48 === "function" &&
-                    typeof STORES_V48 !== "undefined"
-                ) {
-                    await abrirBaseV48();
-                    antes = await leerV48(STORES_V48.historico) || [];
-                }
-            } catch(e) {
-                console.warn("RD84: no se pudo leer conteo previo", e);
+    if (m) {
+        return new Date(
+            Number(m[1]),
+            Number(m[2])-1,
+            Number(m[3])
+        ).getTime();
+    }
+
+    m = f.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+
+    if (m) {
+        return new Date(
+            Number(m[3]),
+            Number(m[2])-1,
+            Number(m[1])
+        ).getTime();
+    }
+
+    const d = new Date(f);
+
+    return Number.isFinite(d.getTime())
+        ? new Date(
+            d.getFullYear(),
+            d.getMonth(),
+            d.getDate()
+        ).getTime()
+        : 0;
+}
+
+// ORDEN CRONOLOGICO
+function RD84_ordenarHistorico(datos) {
+
+    return [...(datos || [])].sort((a,b) => {
+
+        const fa = RD84_fechaValor(a.fecha);
+        const fb = RD84_fechaValor(b.fecha);
+
+        if (fa !== fb) return fa-fb;
+
+        return (
+            (RD84_ORDEN_TURNOS[a.turno] ?? 99) -
+            (RD84_ORDEN_TURNOS[b.turno] ?? 99)
+        );
+    });
+}
+
+// APRENDER SUCESIONES POR PROVINCIA
+function RD84_analizarSucesiones(historial) {
+
+    const salida = {};
+    const porProvincia = {};
+
+    historial.forEach(r => {
+
+        const p = RD84_normalizar(r.provincia);
+
+        if (!porProvincia[p]) {
+            porProvincia[p] = [];
+        }
+
+        porProvincia[p].push(r);
+    });
+
+    Object.keys(porProvincia).forEach(provincia => {
+
+        const lista = RD84_ordenarHistorico(
+            porProvincia[provincia]
+        );
+
+        for (let i=0; i<lista.length-1; i++) {
+
+            const a = lista[i];
+            const b = lista[i+1];
+
+            const ia = RD84_ORDEN_TURNOS[a.turno];
+            const ib = RD84_ORDEN_TURNOS[b.turno];
+
+            if (ia === undefined || ib === undefined) {
+                continue;
             }
 
-            const turno =
-                document.getElementById("turnoCarga")?.value || "";
+            const da = RD84_fechaValor(a.fecha);
+            const db = RD84_fechaValor(b.fecha);
 
-            // V48 guarda fecha con toISOString(), usamos el mismo formato.
-            const fecha = new Date().toISOString().slice(0,10);
+            const dias = Math.round(
+                (db-da)/86400000
+            );
 
-            const claveRegistro = r => [
-                String(r.fecha || "").slice(0,10),
-                RD84_normalizar(r.turno),
-                RD84_normalizar(r.provincia),
-                String(r.numero || ""),
-                String(r.origen || "")
-            ].join("|");
+            const continuo =
+                (dias===0 && ib===ia+1) ||
+                (dias===1 && ia===4 && ib===0);
 
-            const conteoAntes = new Map();
+            if (!continuo) continue;
 
-            antes.forEach(r => {
-                const clave = claveRegistro(r);
-                conteoAntes.set(
-                    clave,
-                    (conteoAntes.get(clave) || 0) + 1
-                );
+            const na = RD84_numero4(a.numero);
+            const nb = RD84_numero4(b.numero);
+
+            if (na.length!==4 || nb.length!==4) {
+                continue;
+            }
+
+            const ambos = na.slice(-2);
+            const destino = nb.slice(-2);
+
+            const clave = provincia + "|" + ambos;
+
+            if (!salida[clave]) {
+
+                salida[clave] = {
+                    provincia,
+                    ambosOrigen: ambos,
+                    cantidad: 0,
+                    destinosMap: {},
+                    cuaternosDestino: {},
+                    ternosDestino: {},
+                    ejemplos: []
+                };
+            }
+
+            const s = salida[clave];
+
+            s.cantidad++;
+
+            s.destinosMap[destino] =
+                (s.destinosMap[destino] || 0) + 1;
+
+            s.cuaternosDestino[nb] =
+                (s.cuaternosDestino[nb] || 0) + 1;
+
+            s.ternosDestino[nb.slice(-3)] =
+                (s.ternosDestino[nb.slice(-3)] || 0) + 1;
+
+            if (s.ejemplos.length < 12) {
+
+                s.ejemplos.push({
+                    fechaOrigen: a.fecha,
+                    turnoOrigen: a.turno,
+                    numeroOrigen: na,
+                    fechaDestino: b.fecha,
+                    turnoDestino: b.turno,
+                    numeroDestino: nb
+                });
+            }
+        }
+    });
+
+    Object.keys(salida).forEach(k => {
+
+        const s = salida[k];
+
+        s.destinos = Object.entries(s.destinosMap)
+            .map(([numero,cantidad]) => ({
+                numero,
+                cantidad,
+                porcentaje: RD84_porcentaje(
+                    cantidad,
+                    s.cantidad
+                )
+            }))
+            .sort((a,b) => b.cantidad-a.cantidad);
+
+        s.cuaternos = Object.entries(s.cuaternosDestino)
+            .map(([numero,cantidad]) => ({
+                numero,
+                cantidad
+            }))
+            .sort((a,b) => b.cantidad-a.cantidad)
+            .slice(0,10);
+
+        s.ternos = Object.entries(s.ternosDestino)
+            .map(([numero,cantidad]) => ({
+                numero,
+                cantidad
+            }))
+            .sort((a,b) => b.cantidad-a.cantidad)
+            .slice(0,10);
+
+        delete s.destinosMap;
+        delete s.cuaternosDestino;
+        delete s.ternosDestino;
+    });
+
+    return salida;
+}
+
+// ANALISIS COMPLETO DE LA BASE HISTORICA
+async function RD84_ejecutarAnalisis() {
+
+    try {
+
+        const historial = RD84_ordenarHistorico(
+            await RD84_leerHistorialApp()
+        );
+
+        if (!historial.length) {
+
+            return {
+                ok: false,
+                mensaje:
+                "La base V48 no tiene resultados válidos para aprender."
+            };
+        }
+
+        const grupos = RD84_analizarGrupos(historial);
+
+        const sucesiones =
+            RD84_analizarSucesiones(historial);
+
+        const frecuencias =
+            RD84_rankingFrecuencias(grupos);
+
+        const resumenProvincias = {};
+
+        RD84_PROVINCIAS.forEach(p => {
+
+            const registros = historial.filter(
+                r => r.provincia === p
+            );
+
+            resumenProvincias[p] = {
+
+                registros: registros.length,
+
+                primerRegistro:
+                    registros[0]?.fecha || null,
+
+                ultimoRegistro:
+                    registros[registros.length-1]?.fecha || null,
+
+                turnos: {}
+            };
+
+            RD84_TURNOS.forEach(t => {
+
+                resumenProvincias[p].turnos[t] =
+                    registros.filter(
+                        r => r.turno === t
+                    ).length;
             });
+        });
 
-            // Primero se ejecuta la función original de V48.
-            const retorno = await original.apply(this, args);
+        const analisis = {
 
-            try {
-                if (
-                    typeof abrirBaseV48 !== "function" ||
-                    typeof leerV48 !== "function" ||
-                    typeof STORES_V48 === "undefined"
-                ) return retorno;
+            version: "RD84-HISTORICO-2",
 
-                await abrirBaseV48();
+            fechaAnalisis:
+                new Date().toISOString(),
 
-                const despues =
-                    await leerV48(STORES_V48.historico) || [];
+            totalRegistros: historial.length,
 
-                const usados = new Map();
+            totalGrupos:
+                Object.keys(grupos).length,
 
-                const nuevos = despues.filter(r => {
-                    const clave = claveRegistro(r);
-                    const total = (usados.get(clave) || 0) + 1;
+            totalSucesiones:
+                Object.keys(sucesiones).length,
 
-                    usados.set(clave, total);
+            primerRegistro: historial[0].fecha,
 
-                    return total > (conteoAntes.get(clave) || 0) &&
-                        String(r.fecha || "").slice(0,10) === fecha &&
-                        RD84_normalizar(r.turno) === RD84_normalizar(turno) &&
-                        RD84_PROVINCIAS.includes(
-                            RD84_normalizar(r.provincia)
-                        ) &&
-                        /^\d{4}$/.test(String(r.numero || ""));
-                });
+            ultimoRegistro:
+                historial[historial.length-1].fecha,
 
-                if (!nuevos.length) {
-                    console.info(
-                        "RD84: no se detectaron nuevos resultados válidos."
-                    );
-                    return retorno;
-                }
+            resumenProvincias,
 
-                await RD84_abrirBase();
+            grupos,
 
-                // Audita la predicción del turno recién cargado.
-                const audit =
-                    await RD84_auditarPredicciones(fecha, turno);
+            sucesiones,
 
-                // Genera la predicción del turno siguiente.
-                const siguiente = RD84_siguienteTurno(turno);
-
-                const fechaSiguiente =
-                    RD84_fechaObjetivoSiguiente(fecha, turno);
-
-                let pred = null;
-
-                if (siguiente) {
-                    pred = await RD84_generarPrediccionGlobal(
-                        siguiente,
-                        fechaSiguiente
-                    );
-                }
-
-                const salida =
-                    document.getElementById("RD84_SALIDA");
-
-                if (salida) {
-                    salida.textContent = JSON.stringify({
-                        cargaDetectada: true,
-                        turnoGuardado: turno,
-                        registrosNuevos: nuevos.length,
-                        auditoriaTurnoAnterior: audit,
-                        siguientePrediccion: pred,
-                        nota:
-                            "La carga original V48 se ejecutó primero; el Robot trabaja después sobre los registros guardados."
-                    }, null, 2);
-                }
-
-                console.log("RD84: carga manual procesada", {
-                    turno,
-                    nuevos: nuevos.length,
-                    audit,
-                    pred
-                });
-
-            } catch(e) {
-                console.error(
-                    "RD84: error en integración posterior a carga manual",
-                    e
-                );
-
-                const salida =
-                    document.getElementById("RD84_SALIDA");
-
-                if (salida) {
-                    salida.textContent =
-                        "La carga V48 terminó. El Robot tuvo un error posterior: " +
-                        (e.message || e);
-                }
-            }
-
-            return retorno;
+            frecuencias
         };
 
-        window.__RD84_CARGA_MANUAL_ENGANCHADA = true;
+        RD84_HISTORIAL = historial;
+
+        RD84_MEMORIA = {
+
+            ...(RD84_MEMORIA || {}),
+
+            totalRegistros: historial.length,
+
+            totalGrupos:
+                Object.keys(grupos).length,
+
+            totalSucesiones:
+                Object.keys(sucesiones).length,
+
+            provinciasConDatos:
+                Object.keys(resumenProvincias)
+                    .filter(p =>
+                        resumenProvincias[p].registros > 0
+                    ).length,
+
+            primerRegistro: analisis.primerRegistro,
+
+            ultimoRegistro: analisis.ultimoRegistro,
+
+            ultimaActualizacion:
+                analisis.fechaAnalisis
+        };
+
+        await RD84_guardar("estado", {
+
+            tipo: "BASE_HISTORICA_APRENDIDA",
+
+            memoria: RD84_MEMORIA
+        });
+
+        await RD84_guardar("diagnosticos", {
+
+            tipo: "ANALISIS_HISTORICO_COMPLETO",
+
+            datos: analisis
+        });
+
+        return {
+
+            ok: true,
+
+            mensaje:
+                "Aprendizaje histórico completado desde la base V48.",
+
+            totalRegistros: historial.length,
+
+            totalGrupos: Object.keys(grupos).length,
+
+            totalSucesiones:
+                Object.keys(sucesiones).length,
+
+            resumenProvincias,
+
+            analisis
+        };
+
+    } catch(error) {
+
+        console.error(
+            "RD84 ANALISIS HISTORICO:",
+            error
+        );
+
+        return {
+            ok: false,
+            mensaje:
+                error.message ||
+                "No se pudo analizar la base histórica."
+        };
+    }
+}
+
+// CONECTAR Y APRENDER AUTOMATICAMENTE
+async function RD84_iniciar() {
+
+    try {
+
+        await RD84_abrirBase();
+
+        const resultado =
+            await RD84_ejecutarAnalisis();
+
+        if (!resultado.ok) {
+            throw new Error(resultado.mensaje);
+        }
+
+        RD84_MEMORIA = {
+
+            ...(RD84_MEMORIA || {}),
+
+            conectado: true,
+
+            totalRegistros:
+                resultado.totalRegistros,
+
+            totalGrupos:
+                resultado.totalGrupos,
+
+            totalSucesiones:
+                resultado.totalSucesiones,
+
+            provinciasConDatos:
+                Object.keys(
+                    resultado.analisis.resumenProvincias
+                ).filter(p =>
+                    resultado.analisis
+                        .resumenProvincias[p].registros > 0
+                ).length
+        };
 
         console.log(
-            "RD84: conexión no invasiva con guardarCargaManualV48 instalada."
+            "ROBOT DIRECTOR: BASE HISTORICA APRENDIDA",
+            RD84_MEMORIA
         );
-    }
 
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", enganchar, { once: true });
-    } else {
-        enganchar();
+        return {
+
+            ok: true,
+
+            ...RD84_MEMORIA,
+
+            resumenProvincias:
+                resultado.resumenProvincias,
+
+            mensaje: resultado.mensaje
+        };
+
+    } catch(error) {
+
+        console.error("RD84 INICIO:", error);
+
+        throw error;
     }
-})();
+}
+
+//////////////////////////////////////////////////////
+// FIN BLOQUE 6
+//////////////////////////////////////////////////////
+                
     
 </script> 
     

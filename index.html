@@ -18094,6 +18094,245 @@ async function RD84_estadoRobot() {
         auditoria: resumen
     };
     }
+/* =========================================================
+   BLOQUE 5 CORREGIDO — PANEL GLOBAL SIN PROVINCIAS
+   ========================================================= */
+(function RD84_CREAR_PANEL() {
+    if (typeof document === "undefined") return;
+
+    function crearPanel() {
+        if (document.getElementById("RD84_PANEL_DIRECTOR")) return;
+
+        const estilo = document.createElement("style");
+
+        estilo.textContent = `
+        #RD84_PANEL_DIRECTOR{
+            margin:20px auto;padding:18px;max-width:900px;
+            background:#111827;color:#f8fafc;
+            border:1px solid #334155;border-radius:14px;
+            font-family:Arial,sans-serif
+        }
+        #RD84_PANEL_DIRECTOR h2{
+            margin:0 0 8px;text-align:center
+        }
+        #RD84_PANEL_DIRECTOR .rd84-subtitulo{
+            text-align:center;color:#94a3b8;
+            font-size:13px;margin-bottom:12px
+        }
+        #RD84_PANEL_DIRECTOR button,
+        #RD84_PANEL_DIRECTOR select,
+        #RD84_PANEL_DIRECTOR input{
+            box-sizing:border-box;width:100%;padding:11px;
+            margin:6px 0;border-radius:8px;
+            border:1px solid #475569;
+            background:#1e293b;color:#f8fafc
+        }
+        #RD84_PANEL_DIRECTOR button{
+            background:#2563eb;font-weight:bold;cursor:pointer
+        }
+        #RD84_PANEL_DIRECTOR .rd84-verde{background:#047857}
+        #RD84_PANEL_DIRECTOR .rd84-secundario{background:#475569}
+        #RD84_PANEL_DIRECTOR .rd84-seccion{
+            border-top:1px solid #334155;
+            margin-top:16px;padding-top:12px
+        }
+        #RD84_PANEL_DIRECTOR .rd84-estado{
+            text-align:center;color:#facc15;margin:10px 0
+        }
+        #RD84_PANEL_DIRECTOR .rd84-salida{
+            background:#020617;padding:12px;border-radius:8px;
+            white-space:pre-wrap;overflow-wrap:anywhere;
+            font-size:13px;line-height:1.5
+        }
+        `;
+
+        document.head.appendChild(estilo);
+
+        const panel = document.createElement("section");
+        panel.id = "RD84_PANEL_DIRECTOR";
+
+        panel.innerHTML = `
+          <h2>🤖 ROBOT DIRECTOR IA</h2>
+
+          <div class="rd84-subtitulo">
+            EMI TESLA PRO — análisis global de las siete provincias
+          </div>
+
+          <div id="RD84_ESTADO_CONEXION" class="rd84-estado">
+            Robot sin conectar
+          </div>
+
+          <button id="RD84_CONECTAR" class="rd84-verde">
+            CONECTAR CON LA BASE HISTÓRICA
+          </button>
+
+          <div class="rd84-seccion">
+            <label>Turno que queremos predecir</label>
+
+            <select id="RD84_TURNO">
+              <option value="PREVIA">PREVIA</option>
+              <option value="PRIMERA">PRIMERA</option>
+              <option value="MATUTINA">MATUTINA</option>
+              <option value="VESPERTINA">VESPERTINA</option>
+              <option value="NOCTURNA">NOCTURNA</option>
+            </select>
+
+            <label>Fecha objetivo</label>
+            <input id="RD84_FECHA_OBJETIVO" type="date">
+
+            <button id="RD84_GENERAR">
+              GENERAR CUATERNO GLOBAL + TERNO / AMBOS
+            </button>
+          </div>
+
+          <div class="rd84-seccion">
+            <h3>📊 Auditoría de resultados</h3>
+
+            <label>Fecha del sorteo ya realizado</label>
+            <input id="RD84_FECHA_AUDITORIA" type="date">
+
+            <label>Turno realizado</label>
+
+            <select id="RD84_TURNO_AUDITORIA">
+              <option value="PREVIA">PREVIA</option>
+              <option value="PRIMERA">PRIMERA</option>
+              <option value="MATUTINA">MATUTINA</option>
+              <option value="VESPERTINA">VESPERTINA</option>
+              <option value="NOCTURNA">NOCTURNA</option>
+            </select>
+
+            <button id="RD84_AUDITAR" class="rd84-verde">
+              AUDITAR CONTRA LAS SIETE PROVINCIAS
+            </button>
+
+            <button id="RD84_ESTADISTICAS" class="rd84-secundario">
+              VER EFECTIVIDAD Y APRENDIZAJE
+            </button>
+
+            <button id="RD84_HISTORIAL" class="rd84-secundario">
+              VER PREDICCIONES GUARDADAS
+            </button>
+          </div>
+
+          <div class="rd84-seccion">
+            <h3>📋 Resultado del Robot</h3>
+            <div id="RD84_SALIDA" class="rd84-salida">
+              Esperando conexión...
+            </div>
+          </div>
+        `;
+
+        document.body.appendChild(panel);
+
+        const salida = panel.querySelector("#RD84_SALIDA");
+        const estado = panel.querySelector("#RD84_ESTADO_CONEXION");
+        const hoy = RD84_fechaISOlocal();
+
+        panel.querySelector("#RD84_FECHA_OBJETIVO").value = hoy;
+        panel.querySelector("#RD84_FECHA_AUDITORIA").value = hoy;
+
+        const mostrar = x => {
+            salida.textContent = typeof x === "string"
+                ? x
+                : JSON.stringify(x, null, 2);
+        };
+
+        async function ejecutar(btn, fn) {
+            btn.disabled = true;
+
+            try {
+                await fn();
+            } catch(e) {
+                console.error("RD84 PANEL", e);
+                mostrar("ERROR: " + (e.message || e));
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        panel.querySelector("#RD84_CONECTAR").onclick = function() {
+            ejecutar(this, async () => {
+                const r = await RD84_iniciar();
+
+                estado.textContent =
+                    "Robot conectado — base histórica leída";
+
+                mostrar({
+                    conexion: "CONECTADO",
+                    registrosHistoricos: r.totalRegistros,
+                    provincias: r.provincias,
+                    turnos: r.turnos
+                });
+            });
+        };
+
+        panel.querySelector("#RD84_GENERAR").onclick = function() {
+            ejecutar(this, async () => {
+                const turno =
+                    panel.querySelector("#RD84_TURNO").value;
+
+                const fecha =
+                    panel.querySelector("#RD84_FECHA_OBJETIVO").value;
+
+                const r =
+                    await RD84_generarPrediccionGlobal(turno, fecha);
+
+                if (!r.ok) throw new Error(r.mensaje);
+
+                mostrar({
+                    mensaje: r.mensaje,
+                    fechaObjetivo: r.prediccion.fechaObjetivo,
+                    turno: r.prediccion.turno,
+                    cuaterno: r.prediccion.cuaterno,
+                    alternativa: r.prediccion.alternativa,
+                    registrosAnalizados: r.prediccion.registrosAnalizados,
+                    candidatosEvaluados: r.prediccion.candidatosEvaluados,
+                    aclaracion: r.prediccion.aclaracion
+                });
+            });
+        };
+
+        panel.querySelector("#RD84_AUDITAR").onclick = function() {
+            ejecutar(this, async () => {
+                const fecha =
+                    panel.querySelector("#RD84_FECHA_AUDITORIA").value;
+
+                const turno =
+                    panel.querySelector("#RD84_TURNO_AUDITORIA").value;
+
+                const r =
+                    await RD84_auditarPredicciones(fecha, turno);
+
+                if (!r.ok) throw new Error(r.mensaje);
+
+                mostrar(r);
+            });
+        };
+
+        panel.querySelector("#RD84_ESTADISTICAS").onclick = function() {
+            ejecutar(this, async () => {
+                mostrar(await RD84_estadoRobot());
+            });
+        };
+
+        panel.querySelector("#RD84_HISTORIAL").onclick = function() {
+            ejecutar(this, async () => {
+                const p = await RD84_leerPredicciones();
+
+                mostrar({
+                    totalPredicciones: p.length,
+                    predicciones: p.slice(-25).reverse()
+                });
+            });
+        };
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", crearPanel, { once: true });
+    } else {
+        crearPanel();
+    }
+})();
     
 </script> 
     

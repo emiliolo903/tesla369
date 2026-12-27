@@ -18609,19 +18609,7 @@ async function RD84_iniciar() {
     }
 }
 
-    console.log(
-    "TOTAL DE SUCESIONES:",
-    RD84_MEMORIA.totalSucesiones
-);
-
-alert(
-    "REGISTROS HISTORICOS: " +
-    RD84_MEMORIA.totalRegistros +
-    "\nTOTAL DE SUCESIONES: " +
-    RD84_MEMORIA.totalSucesiones +
-    "\nPROVINCIAS CON DATOS: " +
-    RD84_MEMORIA.provinciasConDatos
-);
+    
 //////////////////////////////////////////////////////
 // FIN BLOQUE 6
 //////////////////////////////////////////////////////
@@ -18792,6 +18780,283 @@ setTimeout(() => {
 //////////////////////////////////////////////////////
 // FIN CORRECCION
 //////////////////////////////////////////////////////
+
+//////////////////////////////////////////////////////////////
+// EMI TESLA PRO — ROBOT DIRECTOR
+// BLOQUE 7 — AUDITORIA COMPLETA E INFORME HISTORICO
+// COMPATIBLE CON INDEX 86 / RD84
+//////////////////////////////////////////////////////////////
+
+let RD84_ULTIMO_INFORME = null;
+
+async function RD84_auditarTodaLaApp() {
+
+    const salida = document.getElementById("RD84_SALIDA");
+
+    try {
+
+        if (salida) {
+            salida.textContent =
+                "AUDITANDO TODA LA BASE HISTORICA...\n" +
+                "Esperá mientras el Robot analiza los registros.";
+        }
+
+        await RD84_abrirBase();
+
+        const resultado = await RD84_ejecutarAnalisis();
+
+        if (!resultado || !resultado.ok) {
+            throw new Error(
+                resultado?.mensaje || "No se pudo analizar la base."
+            );
+        }
+
+        const sucesiones =
+            resultado.analisis?.sucesiones || {};
+
+        let totalEventosSucesion = 0;
+
+        Object.values(sucesiones).forEach(s => {
+            totalEventosSucesion += Number(s.cantidad || 0);
+        });
+
+        RD84_ULTIMO_INFORME = {
+            fecha: new Date().toLocaleString(),
+            registros: resultado.totalRegistros,
+            grupos: resultado.totalGrupos,
+            patronesSucesion: Object.keys(sucesiones).length,
+            eventosSucesion: totalEventosSucesion,
+            provincias: resultado.resumenProvincias || {},
+            analisis: resultado.analisis
+        };
+
+        const lineas = [
+            "🤖 AUDITORIA COMPLETA DEL ROBOT",
+            "--------------------------------",
+            "Estado: ANALISIS COMPLETADO",
+            "Registros históricos válidos: " +
+                RD84_ULTIMO_INFORME.registros,
+            "Grupos provincia/turno: " +
+                RD84_ULTIMO_INFORME.grupos,
+            "Patrones de sucesión: " +
+                RD84_ULTIMO_INFORME.patronesSucesion,
+            "Eventos de sucesión encontrados: " +
+                RD84_ULTIMO_INFORME.eventosSucesion,
+            "",
+            "REGISTROS POR PROVINCIA:"
+        ];
+
+        Object.entries(RD84_ULTIMO_INFORME.provincias)
+            .forEach(([provincia, datos]) => {
+
+                lineas.push(
+                    provincia + ": " + datos.registros
+                );
+
+                Object.entries(datos.turnos || {})
+                    .forEach(([turno, cantidad]) => {
+                        lineas.push(
+                            "  " + turno + ": " + cantidad
+                        );
+                    });
+            });
+
+        lineas.push(
+            "",
+            "La base histórica fue analizada.",
+            "No se borraron los registros originales."
+        );
+
+        if (salida) {
+            salida.textContent = lineas.join("\n");
+        }
+
+        console.log("AUDITORIA RD84:", RD84_ULTIMO_INFORME);
+
+        return RD84_ULTIMO_INFORME;
+
+    } catch (error) {
+
+        console.error("ERROR AUDITORIA RD84:", error);
+
+        if (salida) {
+            salida.textContent =
+                "ERROR EN LA AUDITORIA:\n" + error.message;
+        }
+
+        throw error;
+    }
+}
+
+async function RD84_mostrarInformeRobot() {
+
+    const salida = document.getElementById("RD84_SALIDA");
+
+    try {
+
+        if (!RD84_ULTIMO_INFORME) {
+            await RD84_auditarTodaLaApp();
+        }
+
+        const i = RD84_ULTIMO_INFORME;
+
+        const lineas = [
+            "📊 INFORME GENERAL DEL ROBOT DIRECTOR",
+            "=====================================",
+            "Fecha del análisis: " + i.fecha,
+            "",
+            "BASE HISTORICA",
+            "Registros válidos: " + i.registros,
+            "Grupos provincia/turno: " + i.grupos,
+            "Patrones de sucesión: " + i.patronesSucesion,
+            "Eventos de sucesión: " + i.eventosSucesion,
+            "",
+            "DETALLE POR PROVINCIA"
+        ];
+
+        Object.entries(i.provincias).forEach(
+            ([provincia, datos]) => {
+
+                lineas.push(
+                    "",
+                    provincia + " — " + datos.registros + " registros"
+                );
+
+                Object.entries(datos.turnos || {}).forEach(
+                    ([turno, cantidad]) => {
+
+                        lineas.push(
+                            turno + ": " + cantidad
+                        );
+                    }
+                );
+            }
+        );
+
+        lineas.push(
+            "",
+            "ESTADO: INFORME GENERADO",
+            "",
+            "Este informe describe los datos históricos.",
+            "No representa una garantía de aciertos futuros."
+        );
+
+        if (salida) {
+            salida.textContent = lineas.join("\n");
+        }
+
+        console.log("INFORME RD84:", i);
+
+        return i;
+
+    } catch (error) {
+
+        if (salida) {
+            salida.textContent =
+                "NO SE PUDO GENERAR EL INFORME:\n" +
+                error.message;
+        }
+
+        console.error(error);
+        throw error;
+    }
+}
+
+function RD84_instalarBotonesInforme() {
+
+    const panel = document.getElementById(
+        "RD84_PANEL_DIRECTOR"
+    );
+
+    if (!panel) return false;
+
+    if (document.getElementById("RD84_AUDITAR_TODO")) {
+        return true;
+    }
+
+    const seccion = document.createElement("div");
+
+    seccion.className = "rd84-seccion";
+
+    seccion.innerHTML = `
+        <h3>🧠 Control general del Robot</h3>
+
+        <button
+            id="RD84_AUDITAR_TODO"
+            class="rd84-verde">
+            AUDITAR TODA LA APP
+        </button>
+
+        <button
+            id="RD84_INFORME_ROBOT"
+            class="rd84-secundario">
+            INFORME DEL ROBOT
+        </button>
+    `;
+
+    const resultado = panel.querySelector(
+        "#RD84_SALIDA"
+    );
+
+    if (resultado && resultado.parentElement) {
+        resultado.parentElement.before(seccion);
+    } else {
+        panel.appendChild(seccion);
+    }
+
+    panel.querySelector(
+        "#RD84_AUDITAR_TODO"
+    ).onclick = async function() {
+
+        this.disabled = true;
+
+        try {
+            await RD84_auditarTodaLaApp();
+        } finally {
+            this.disabled = false;
+        }
+    };
+
+    panel.querySelector(
+        "#RD84_INFORME_ROBOT"
+    ).onclick = async function() {
+
+        this.disabled = true;
+
+        try {
+            await RD84_mostrarInformeRobot();
+        } finally {
+            this.disabled = false;
+        }
+    };
+
+    return true;
+}
+
+(function RD84_INICIAR_BOTONES_INFORME() {
+
+    function instalar() {
+
+        if (!RD84_instalarBotonesInforme()) {
+            setTimeout(instalar, 300);
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener(
+            "DOMContentLoaded",
+            instalar,
+            { once: true }
+        );
+    } else {
+        instalar();
+    }
+
+})();
+
+//////////////////////////////////////////////////////////////
+// FIN BLOQUE 7
+//////////////////////////////////////////////////////////////
 
     
 </script> 

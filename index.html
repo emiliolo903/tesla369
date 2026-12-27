@@ -18625,7 +18625,174 @@ alert(
 //////////////////////////////////////////////////////
 // FIN BLOQUE 6
 //////////////////////////////////////////////////////
-                
+
+    
+//////////////////////////////////////////////////////
+// CORRECCION DE DIAGNOSTICO HISTORICO
+// COMPATIBLE CON ROBOT DIRECTOR DEL INDEX 85
+//////////////////////////////////////////////////////
+
+async function ROBOT_mostrarResumenHistorico() {
+
+    try {
+
+        const datos = await ROBOT_leerBaseApp();
+
+        const historico = datos.historico || [];
+
+        const validos = historico
+            .map(ROBOT_validarRegistro)
+            .filter(r => r.valido);
+
+        const provincias = {};
+
+        ROBOT_PROVINCIAS.forEach(p => {
+            provincias[p] = 0;
+        });
+
+        validos.forEach(r => {
+            provincias[r.provincia]++;
+        });
+
+        const grupos = {};
+
+        validos.forEach(r => {
+
+            const clave = r.provincia;
+
+            if (!grupos[clave]) {
+                grupos[clave] = [];
+            }
+
+            grupos[clave].push(r);
+        });
+
+        let totalSucesiones = 0;
+
+        const orden = {
+            PREVIA: 0,
+            PRIMERA: 1,
+            MATUTINA: 2,
+            VESPERTINA: 3,
+            NOCTURNA: 4
+        };
+
+        Object.values(grupos).forEach(lista => {
+
+            lista.sort((a,b) => {
+
+                if (a.fecha !== b.fecha) {
+                    return a.fecha.localeCompare(b.fecha);
+                }
+
+                return orden[a.turno] - orden[b.turno];
+            });
+
+            for (let i=0; i<lista.length-1; i++) {
+
+                const a = lista[i];
+                const b = lista[i+1];
+
+                const diaA = new Date(a.fecha + "T12:00:00Z");
+                const diaB = new Date(b.fecha + "T12:00:00Z");
+
+                const diferencia = Math.round(
+                    (diaB-diaA)/86400000
+                );
+
+                const siguienteTurno =
+                    orden[b.turno] === orden[a.turno]+1;
+
+                const siguienteDia =
+                    a.turno === "NOCTURNA" &&
+                    b.turno === "PREVIA" &&
+                    diferencia === 1;
+
+                if (
+                    (diferencia === 0 && siguienteTurno) ||
+                    siguienteDia
+                ) {
+                    totalSucesiones++;
+                }
+            }
+        });
+
+        const provinciasConDatos =
+            Object.values(provincias)
+                .filter(n => n > 0).length;
+
+        const resumen = [
+
+            "🤖 ROBOT DIRECTOR - BASE HISTORICA",
+
+            "Registros encontrados: " + historico.length,
+
+            "Registros válidos: " + validos.length,
+
+            "Total de sucesiones: " + totalSucesiones,
+
+            "Provincias con datos: " + provinciasConDatos,
+
+            "",
+
+            "REGISTROS POR PROVINCIA:",
+
+            ...Object.entries(provincias).map(
+                ([p,n]) => p + ": " + n
+            ),
+
+            "",
+
+            "BASE HISTORICA LEIDA CORRECTAMENTE."
+
+        ].join("\n");
+
+        ROBOT_texto("ROBOT_resultado", resumen);
+
+        ROBOT_texto(
+            "ROBOT_estado",
+            "BASE HISTORICA LEIDA"
+        );
+
+        console.log(resumen);
+
+        return {
+            ok: true,
+            registrosHistoricos: historico.length,
+            registrosValidos: validos.length,
+            totalSucesiones,
+            provinciasConDatos,
+            provincias
+        };
+
+    } catch(error) {
+
+        console.error(
+            "ERROR ANALISIS HISTORICO:",
+            error
+        );
+
+        ROBOT_texto(
+            "ROBOT_resultado",
+            "ERROR: " + error.message
+        );
+
+        return {
+            ok: false,
+            error: error.message
+        };
+    }
+}
+
+// EJECUTAR DIAGNOSTICO
+setTimeout(() => {
+    ROBOT_mostrarResumenHistorico();
+}, 1500);
+
+//////////////////////////////////////////////////////
+// FIN CORRECCION
+//////////////////////////////////////////////////////
+
     
 </script> 
     

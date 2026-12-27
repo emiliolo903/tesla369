@@ -17566,327 +17566,178 @@ function RD84_buscarSucesion(analisis, provincia, ambos) {
 /* FIN BLOQUE 2 */
 
 /* =========================================================
-   EMI TESLA PRO - ROBOT DIRECTOR
-   BLOQUE 3: GENERADOR INTELIGENTE DE JUGADAS
+   BLOQUE 3 CORREGIDO — GENERADOR GLOBAL
    ========================================================= */
-
-/* OBTENER LOS DIGITOS MAS FRECUENTES */
-
 function RD84_topDigitos(objeto, limite = 5) {
     return Object.entries(objeto || {})
-        .map(([digito, cantidad]) => ({
-            digito,
-            cantidad
-        }))
+        .map(([digito, cantidad]) => ({ digito, cantidad }))
         .sort((a, b) => b.cantidad - a.cantidad)
         .slice(0, limite)
         .map(x => x.digito);
 }
 
-/* BUSCAR EL ULTIMO RESULTADO DE UNA PROVINCIA */
-
-function RD84_ultimoResultado(historial, provincia) {
-    const lista = RD84_ordenarHistorico(
-        historial.filter(r =>
-            String(r.provincia).toUpperCase() ===
-            String(provincia).toUpperCase()
-        )
-    );
-
-    return lista.length ? lista[lista.length - 1] : null;
+function RD84_fechaISOlocal(fecha = new Date()) {
+    const y = fecha.getFullYear();
+    const m = String(fecha.getMonth() + 1).padStart(2, "0");
+    const d = String(fecha.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
 }
 
-/* BUSCAR EL AMBOS QUE PODRIA CONTINUAR */
-
-function RD84_obtenerSucesion(
-    analisis,
-    provincia,
-    ultimoNumero
-) {
-    const ambos = RD84_numero4(ultimoNumero).slice(-2);
-
-    const sucesion = RD84_buscarSucesion(
-        analisis,
-        provincia,
-        ambos
-    );
-
-    if (!sucesion) return [];
-
-    return sucesion.destinos || [];
+function RD84_sumarDia(fechaISO, dias = 1) {
+    const p = String(fechaISO).slice(0, 10).split("-").map(Number);
+    const f = new Date(p[0], p[1] - 1, p[2]);
+    f.setDate(f.getDate() + dias);
+    return RD84_fechaISOlocal(f);
 }
 
-/* CALCULAR PUNTAJE DE UN CUATERNO */
+function RD84_fechaObjetivoSiguiente(fechaBase, turnoBase) {
+    return RD84_normalizar(turnoBase) === "NOCTURNA"
+        ? RD84_sumarDia(fechaBase, 1)
+        : String(fechaBase).slice(0, 10);
+}
 
-function RD84_puntuarCuaterno(
-    numero,
-    grupo,
-    sucesiones,
-    provincia
-) {
+function RD84_grupoGlobal(historial, turno) {
+    const lista = historial.filter(r =>
+        RD84_normalizar(r.turno) === RD84_normalizar(turno)
+    );
+    const g = {
+        cantidad: lista.length, numeros: {}, ambosFinales: {},
+        ternosFinales: {}, miles: {}, centenas: {}, decenas: {}, unidades: {}
+    };
+    lista.forEach(r => {
+        const n = RD84_numero4(r.numero);
+        if (n.length !== 4) return;
+        RD84_contar(g.numeros, n);
+        RD84_contar(g.ambosFinales, n.slice(-2));
+        RD84_contar(g.ternosFinales, n.slice(-3));
+        RD84_contar(g.miles, n[0]);
+        RD84_contar(g.centenas, n[1]);
+        RD84_contar(g.decenas, n[2]);
+        RD84_contar(g.unidades, n[3]);
+    });
+    return g;
+}
+
+function RD84_puntuarCuaternoGlobal(numero, grupo) {
     const n = RD84_numero4(numero);
-
-    if (n.length !== 4) return 0;
-
-    let puntos = 0;
-
-    const frecuencia = grupo.numeros[n] || 0;
-
-    // Repetición histórica del cuaterno.
-    puntos += frecuencia * 3;
-
-    // Frecuencia de cada posición.
-    const digitos = n.split("");
-
-    const posiciones = [
-        grupo.miles,
-        grupo.centenas,
-        grupo.decenas,
-        grupo.unidades
-    ];
-
-    digitos.forEach((digito, i) => {
-        const total = grupo.cantidad || 1;
-        const cantidad = posiciones[i][digito] || 0;
-
-        puntos += (cantidad / total) * 10;
+    if (n.length !== 4 || !grupo.cantidad) return 0;
+    const pos = [grupo.miles, grupo.centenas, grupo.decenas, grupo.unidades];
+    let score = (grupo.numeros[n] || 0) * 4;
+    n.split("").forEach((d, i) => {
+        score += ((pos[i][d] || 0) / grupo.cantidad) * 10;
     });
-
-    // Apoyo del ambos final.
-    const ambos = n.slice(-2);
-    const vecesAmbos = grupo.ambosFinales[ambos] || 0;
-
-    puntos += vecesAmbos * 1.5;
-
-    // Apoyo de la sucesión histórica.
-    const apoyoSucesion = sucesiones.find(
-        x => x.numero === ambos
-    );
-
-    if (apoyoSucesion) {
-        puntos += apoyoSucesion.cantidad * 2;
-    }
-
-    return Number(puntos.toFixed(4));
+    score += ((grupo.ambosFinales[n.slice(-2)] || 0) / grupo.cantidad) * 5;
+    return Number(score.toFixed(5));
 }
 
-/* CREAR CANDIDATOS */
-
-function RD84_crearCandidatos(grupo, sucesiones) {
-    const candidatos = new Set();
-
-    // Cuaternos que ya aparecieron.
-    Object.keys(grupo.numeros || {}).forEach(n => {
-        candidatos.add(RD84_numero4(n));
-    });
-
-    // Combinaciones de los dígitos más frecuentes.
+function RD84_crearCandidatosGlobal(grupo) {
+    const set = new Set(Object.keys(grupo.numeros || {}));
     const listas = [
-        RD84_topDigitos(grupo.miles, 3),
-        RD84_topDigitos(grupo.centenas, 3),
-        RD84_topDigitos(grupo.decenas, 3),
-        RD84_topDigitos(grupo.unidades, 3)
+        RD84_topDigitos(grupo.miles, 4),
+        RD84_topDigitos(grupo.centenas, 4),
+        RD84_topDigitos(grupo.decenas, 4),
+        RD84_topDigitos(grupo.unidades, 4)
     ];
-
     if (listas.every(x => x.length)) {
-        listas[0].forEach(a => {
-            listas[1].forEach(b => {
-                listas[2].forEach(c => {
-                    listas[3].forEach(d => {
-                        candidatos.add(a + b + c + d);
-                    });
-                });
-            });
-        });
+        for (const a of listas[0]) for (const b of listas[1])
+        for (const c of listas[2]) for (const d of listas[3]) set.add(a+b+c+d);
     }
-
-    // Reforzar los ambos con sucesiones observadas.
-    sucesiones.slice(0, 5).forEach(s => {
-        const ambos = s.numero;
-
-        listas[0].forEach(a => {
-            listas[1].forEach(b => {
-                candidatos.add(a + b + ambos);
-            });
-        });
-    });
-
-    return [...candidatos];
+    return [...set].filter(n => /^\d{4}$/.test(n));
 }
 
-/* BUSCAR EL TERNO CON RESPALDO */
-
-function RD84_elegirTerno(grupo) {
-    const ranking = Object.entries(
-        grupo.ternosFinales || {}
-    )
-    .map(([numero, cantidad]) => ({
-        numero,
-        cantidad
-    }))
-    .sort((a, b) => b.cantidad - a.cantidad);
-
-    // No recomendar terno sin repetición histórica.
-    const respaldados = ranking.filter(
-        x => x.cantidad >= 2
-    );
-
-    if (!respaldados.length) {
-        return {
-            tipo: "AMBOS",
-            numero: ranking.length
-                ? ranking[0].numero.slice(-2)
-                : null,
-            motivo: "No hay respaldo suficiente para recomendar un terno."
-        };
+function RD84_buscarTernoGlobal(historial, turnoDestino, fechaObjetivo) {
+    const destino = RD84_normalizar(turnoDestino);
+    const fechaMeta = String(fechaObjetivo || "").slice(0,10);
+    const porProvincia = {};
+    historial.forEach(r => {
+        const p = RD84_normalizar(r.provincia);
+        (porProvincia[p] ||= []).push(r);
+    });
+    const conteo = {};
+    const disparadores = [];
+    for (const provincia of Object.keys(porProvincia)) {
+        const lista = RD84_ordenarHistorico(porProvincia[provincia]);
+        for (let i = 0; i < lista.length - 1; i++) {
+            const a = lista[i], b = lista[i + 1];
+            if (RD84_siguienteTurno(a.turno) !== destino) continue;
+            const fa = RD84_fechaValor(a.fecha), fb = RD84_fechaValor(b.fecha);
+            const mismaFecha = fa === fb;
+            const diaPosterior = fb > fa && fb - fa <= 36 * 60 * 60 * 1000;
+            if (!(mismaFecha || diaPosterior) || String(b.fecha).slice(0,10) >= fechaMeta) continue;
+            const origen = RD84_numero4(a.numero).slice(-3);
+            const real = RD84_numero4(b.numero).slice(-3);
+            if (origen.length !== 3 || real.length !== 3) continue;
+            (conteo[origen] ||= {});
+            RD84_contar(conteo[origen], real);
+        }
+        const posibles = lista.filter(r =>
+            RD84_siguienteTurno(r.turno) === destino &&
+            String(r.fecha).slice(0,10) <= fechaMeta
+        );
+        if (posibles.length) {
+            const ultimo = posibles[posibles.length - 1];
+            const origen = RD84_numero4(ultimo.numero).slice(-3);
+            if (origen.length === 3) disparadores.push(origen);
+        }
     }
-
+    const candidatos = {};
+    disparadores.forEach(origen => {
+        Object.entries(conteo[origen] || {}).forEach(([terno, cantidad]) => {
+            candidatos[terno] = (candidatos[terno] || 0) + cantidad;
+        });
+    });
+    const ranking = Object.entries(candidatos)
+        .map(([numero, cantidad]) => ({ numero, cantidad }))
+        .sort((a,b) => b.cantidad - a.cantidad);
+    const elegido = ranking.find(x => x.cantidad >= 2);
+    if (elegido) return {
+        tipo: "TERNO", numero: elegido.numero, respaldoHistorico: elegido.cantidad,
+        motivo: "Sucesión de ternos observada entre turnos consecutivos; ranking, no probabilidad."
+    };
+    const ambos = {};
+    ranking.forEach(x => RD84_contar(ambos, x.numero.slice(-2), x.cantidad));
+    const mejorAmbos = Object.entries(ambos).sort((a,b) => b[1]-a[1])[0];
     return {
-        tipo: "TERNO",
-        numero: respaldados[0].numero,
-        cantidadHistorica: respaldados[0].cantidad,
-        motivo: "Terno repetido en el histórico."
+        tipo: "AMBOS", numero: mejorAmbos ? mejorAmbos[0] : null,
+        respaldoHistorico: mejorAmbos ? mejorAmbos[1] : 0,
+        motivo: "No se encontró respaldo repetido para un terno; ambos alternativo si hay sucesiones disponibles."
     };
 }
 
-/* GENERAR UNA PREDICCION */
-
-async function RD84_generarPrediccion(provincia, turno) {
+async function RD84_generarPrediccionGlobal(turno, fechaObjetivo = RD84_fechaISOlocal()) {
     try {
-        provincia = String(provincia || "").toUpperCase();
-        turno = String(turno || "").toUpperCase();
-
+        turno = RD84_normalizar(turno);
+        if (!RD84_TURNOS.includes(turno)) throw new Error("Turno no válido.");
+        await RD84_abrirBase();
         const historial = await RD84_leerHistorialApp();
-
-        if (!historial.length) {
-            throw new Error("No hay histórico disponible.");
-        }
-
-        const analisisResultado =
-            await RD84_ejecutarAnalisis();
-
-        if (!analisisResultado.ok) {
-            throw new Error(analisisResultado.mensaje);
-        }
-
-        const analisis = analisisResultado.analisis;
-
-        const clave = RD84_claveGrupo(provincia, turno);
-        const grupo = analisis.grupos[clave];
-
-        if (!grupo || grupo.cantidad < 5) {
-            throw new Error(
-                "Hay menos de 5 registros para esa provincia y turno."
-            );
-        }
-
-        const ultimo = RD84_ultimoResultado(
-            historial,
-            provincia
-        );
-
-        const sucesiones = ultimo
-            ? RD84_obtenerSucesion(
-                analisis,
-                provincia,
-                ultimo.numero
-            )
-            : [];
-
-        const candidatos = RD84_crearCandidatos(
-            grupo,
-            sucesiones
-        );
-
-        const ranking = candidatos
-            .map(numero => ({
-                numero,
-                puntos: RD84_puntuarCuaterno(
-                    numero,
-                    grupo,
-                    sucesiones,
-                    provincia
-                )
-            }))
-            .sort((a, b) => b.puntos - a.puntos);
-
-        if (!ranking.length) {
-            throw new Error("No se pudieron crear candidatos.");
-        }
-
-        const elegido = ranking[0];
-        const jugadaComplementaria =
-            RD84_elegirTerno(grupo);
-
+        const entrenamiento = historial.filter(r => r.fecha < String(fechaObjetivo).slice(0,10));
+        const grupo = RD84_grupoGlobal(entrenamiento, turno);
+        if (grupo.cantidad < 10) throw new Error(`Histórico insuficiente para ${turno}: ${grupo.cantidad} registros previos (se requieren al menos 10).`);
+        const ranking = RD84_crearCandidatosGlobal(grupo)
+            .map(numero => ({ numero, puntos: RD84_puntuarCuaternoGlobal(numero, grupo) }))
+            .sort((a,b) => b.puntos - a.puntos);
+        if (!ranking.length) throw new Error("No se pudieron formar candidatos de cuaterno.");
+        const alternativa = RD84_buscarTernoGlobal(historial, turno, fechaObjetivo);
         const prediccion = {
-            fechaCreacion: new Date().toISOString(),
-            provincia,
-            turno,
-            cuaterno: elegido.numero,
-            puntajeInterno: elegido.puntos,
-            alternativa: jugadaComplementaria,
-            ultimoResultado: ultimo ? {
-                fecha: ultimo.fecha,
-                turno: ultimo.turno,
-                numero: ultimo.numero
-            } : null,
-            ambosSugeridosPorSucesion: sucesiones.slice(0, 5),
-            cantidadHistorica: grupo.cantidad,
-            candidatosEvaluados: ranking.length,
-            estado: "PENDIENTE",
-            aclaracion:
-                "Ranking estadístico experimental; no representa una probabilidad de acierto."
+            fechaCreacion: new Date().toISOString(), fechaObjetivo: String(fechaObjetivo).slice(0,10),
+            provincia: "GLOBAL", turno, tipoPrediccion: "GLOBAL",
+            cuaterno: ranking[0].numero, puntajeInterno: ranking[0].puntos,
+            alternativa, candidatosEvaluados: ranking.length,
+            registrosAnalizados: grupo.cantidad,
+            segundoCuaterno: null, estado: "PENDIENTE",
+            aclaracion: "El puntaje ordena candidatos; no es porcentaje ni probabilidad. No se habilita segundo cuaterno sin backtesting validado."
         };
-
+        const existentes = await RD84_leer("predicciones");
+        const duplicada = existentes.find(p => p.tipoPrediccion === "GLOBAL" && p.turno === turno && p.fechaObjetivo === prediccion.fechaObjetivo);
+        if (duplicada) return { ok: true, duplicada: true, prediccion: duplicada, mensaje: "Ya existía una predicción para ese turno y fecha." };
         await RD84_guardar("predicciones", prediccion);
-
-        return {
-            ok: true,
-            mensaje: "Predicción generada.",
-            prediccion
-        };
-
+        return { ok: true, prediccion, mensaje: "Predicción global guardada." };
     } catch (error) {
-        console.error("RD84 ERROR GENERADOR:", error);
-
-        return {
-            ok: false,
-            mensaje: error.message || "No se pudo generar la predicción."
-        };
+        console.error("RD84 GENERADOR GLOBAL:", error);
+        return { ok: false, mensaje: error.message || String(error) };
     }
-}
-
-/* GENERAR PREDICCIONES PARA TODAS LAS PROVINCIAS */
-
-async function RD84_generarTodasLasProvincias(turno) {
-    const provincias = [
-        "CORRIENTES",
-        "CIUDAD",
-        "BONAERENSE",
-        "SANTA FE",
-        "CORDOBA",
-        "ENTRE RIOS",
-        "CHACO"
-    ];
-
-    const resultados = [];
-
-    for (const provincia of provincias) {
-        const resultado = await RD84_generarPrediccion(
-            provincia,
-            turno
-        );
-
-        resultados.push({
-            provincia,
-            ...resultado
-        });
-    }
-
-    return resultados;
-}
-
-/* FIN BLOQUE 3 */    
+        }
+    
 /* =========================================================
    BLOQUE 4 CORREGIDO — AUDITORÍA GLOBAL Y APRENDIZAJE
    ========================================================= */

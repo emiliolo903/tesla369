@@ -19058,6 +19058,544 @@ function RD84_instalarBotonesInforme() {
 // FIN BLOQUE 7
 //////////////////////////////////////////////////////////////
 
+
+//////////////////////////////////////////////////////////////
+// EMI TESLA PRO — ROBOT DIRECTOR
+// BLOQUE 8 — DIAGNOSTICO REAL DE SUCESIONES
+// INDEX 86 — SOLO LECTURA
+//////////////////////////////////////////////////////////////
+
+const RD84_DIAG_VERSION = "1.0";
+
+function RD84_DIAG_fecha(fecha) {
+    const f = String(fecha || "").trim();
+
+    let m = f.match(/^(\d{4})-(\d{2})-(\d{2})/);
+
+    if (m) {
+        return Date.UTC(+m[1], +m[2] - 1, +m[3]);
+    }
+
+    m = f.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+
+    if (m) {
+        return Date.UTC(+m[3], +m[2] - 1, +m[1]);
+    }
+
+    return 0;
+}
+
+function RD84_DIAG_contar(obj, clave) {
+    obj[clave] = (obj[clave] || 0) + 1;
+}
+
+function RD84_DIAG_ranking(obj, limite = 5) {
+    return Object.entries(obj)
+        .map(([numero, cantidad]) => ({
+            numero,
+            cantidad,
+            porcentaje: Number(
+                (cantidad * 100 /
+                Object.values(obj).reduce((a,b) => a+b, 0))
+                .toFixed(2)
+            )
+        }))
+        .sort((a,b) => b.cantidad - a.cantidad)
+        .slice(0, limite);
+}
+
+async function RD84_DIAG_ejecutar() {
+
+    const salida = document.getElementById(
+        "RD84_DIAG_RESULTADO"
+    );
+
+    if (salida) {
+        salida.textContent =
+            "LEYENDO HISTORIAL Y ANALIZANDO SUCESIONES...";
+    }
+
+    try {
+
+        if (typeof RD84_leerHistorialApp !== "function") {
+            throw new Error(
+                "No existe el lector de historial RD84."
+            );
+        }
+
+        const historial = await RD84_leerHistorialApp();
+
+        if (!Array.isArray(historial) || !historial.length) {
+            throw new Error(
+                "No se encontraron registros históricos válidos."
+            );
+        }
+
+        const ordenTurnos = {
+            PREVIA: 0,
+            PRIMERA: 1,
+            MATUTINA: 2,
+            VESPERTINA: 3,
+            NOCTURNA: 4
+        };
+
+        const ordenados = historial
+            .map((r, indice) => ({
+                fecha: String(r.fecha || "").slice(0, 10),
+                fechaMs: RD84_DIAG_fecha(r.fecha),
+                provincia: RD84_normalizar(r.provincia),
+                turno: RD84_normalizar(r.turno),
+                numero: RD84_numero4(r.numero),
+                indice
+            }))
+            .filter(r =>
+                r.fechaMs &&
+                RD84_PROVINCIAS.includes(r.provincia) &&
+                RD84_TURNOS.includes(r.turno) &&
+                /^\d{4}$/.test(r.numero)
+            );
+
+        ordenados.sort((a,b) =>
+            a.fechaMs - b.fechaMs ||
+            ordenTurnos[a.turno] - ordenTurnos[b.turno] ||
+            a.indice - b.indice
+        );
+
+        const porProvincia = {};
+
+        RD84_PROVINCIAS.forEach(p => {
+            porProvincia[p] = [];
+        });
+
+        ordenados.forEach(r => {
+            porProvincia[r.provincia].push(r);
+        });
+
+        const tramos = {};
+        const sucesiones = {};
+        const errores = {
+            registrosDuplicados: 0,
+            saltosDeTurno: 0,
+            fechasInvalidas: historial.length - ordenados.length
+        };
+
+        let totalComparaciones = 0;
+        let totalSucesiones = 0;
+
+        const nombresTramos = [
+            "PREVIA → PRIMERA",
+            "PRIMERA → MATUTINA",
+            "MATUTINA → VESPERTINA",
+            "VESPERTINA → NOCTURNA",
+            "NOCTURNA → PREVIA"
+        ];
+
+        RD84_PROVINCIAS.forEach(provincia => {
+
+            const listaOriginal = porProvincia[provincia];
+
+            // Detectar duplicados de provincia, fecha y turno.
+            const gruposFechaTurno = {};
+
+            listaOriginal.forEach(r => {
+                const clave = r.fecha + "|" + r.turno;
+
+                if (!gruposFechaTurno[clave]) {
+                    gruposFechaTurno[clave] = [];
+                }
+
+                gruposFechaTurno[clave].push(r);
+            });
+
+            const lista = [];
+
+            Object.values(gruposFechaTurno).forEach(grupo => {
+
+                if (grupo.length > 1) {
+                    errores.registrosDuplicados += grupo.length - 1;
+                    return;
+                }
+
+                lista.push(grupo[0]);
+            });
+
+            lista.sort((a,b) =>
+                a.fechaMs - b.fechaMs ||
+                ordenTurnos[a.turno] - ordenTurnos[b.turno]
+            );
+
+            for (let i = 0; i < lista.length - 1; i++) {
+
+                const a = lista[i];
+                const b = lista[i + 1];
+
+                totalComparaciones++;
+
+                const ia = ordenTurnos[a.turno];
+                const ib = ordenTurnos[b.turno];
+
+                const dias = Math.round(
+                    (b.fechaMs - a.fechaMs) / 86400000
+                );
+
+                const continuidad =
+                    (dias === 0 && ib === ia + 1) ||
+                    (dias === 1 && ia === 4 && ib === 0);
+
+                if (!continuidad) {
+                    errores.saltosDeTurno++;
+                    continue;
+                }
+
+                const tramo = nombresTramos[ia];
+
+                const ambosOrigen = a.numero.slice(-2);
+                const ambosDestino = b.numero.slice(-2);
+                const ternoDestino = b.numero.slice(-3);
+                const cuaternoDestino = b.numero;
+
+                const claveTramo =
+                    provincia + "|" + tramo;
+
+                if (!tramos[claveTramo]) {
+                    tramos[claveTramo] = {
+                        provincia,
+                        tramo,
+                        cantidad: 0,
+                        ambosOrigen: {},
+                        ambosDestino: {},
+                        ternosDestino: {},
+                        cuaternosDestino: {}
+                    };
+                }
+
+                const t = tramos[claveTramo];
+
+                t.cantidad++;
+
+                RD84_DIAG_contar(
+                    t.ambosOrigen,
+                    ambosOrigen
+                );
+
+                RD84_DIAG_contar(
+                    t.ambosDestino,
+                    ambosDestino
+                );
+
+                RD84_DIAG_contar(
+                    t.ternosDestino,
+                    ternoDestino
+                );
+
+                RD84_DIAG_contar(
+                    t.cuaternosDestino,
+                    cuaternoDestino
+                );
+
+                const claveSucesion =
+                    provincia + "|" +
+                    tramo + "|" +
+                    ambosOrigen;
+
+                if (!sucesiones[claveSucesion]) {
+                    sucesiones[claveSucesion] = {
+                        provincia,
+                        tramo,
+                        ambosOrigen,
+                        cantidad: 0,
+                        destinos: {},
+                        ternos: {},
+                        cuaternos: {}
+                    };
+                }
+
+                const s = sucesiones[claveSucesion];
+
+                s.cantidad++;
+
+                RD84_DIAG_contar(
+                    s.destinos,
+                    ambosDestino
+                );
+
+                RD84_DIAG_contar(
+                    s.ternos,
+                    ternoDestino
+                );
+
+                RD84_DIAG_contar(
+                    s.cuaternos,
+                    cuaternoDestino
+                );
+
+                totalSucesiones++;
+            }
+        });
+
+        // Preparar rankings de cada tramo.
+        Object.values(tramos).forEach(t => {
+
+            t.topAmbosOrigen =
+                RD84_DIAG_ranking(t.ambosOrigen);
+
+            t.topAmbosDestino =
+                RD84_DIAG_ranking(t.ambosDestino);
+
+            t.topTernosDestino =
+                RD84_DIAG_ranking(t.ternosDestino);
+
+            t.topCuaternosDestino =
+                RD84_DIAG_ranking(t.cuaternosDestino);
+        });
+
+        // Preparar ranking de cada sucesión.
+        Object.values(sucesiones).forEach(s => {
+
+            s.topDestinos =
+                RD84_DIAG_ranking(s.destinos, 10);
+
+            s.topTernos =
+                RD84_DIAG_ranking(s.ternos, 10);
+
+            s.topCuaternos =
+                RD84_DIAG_ranking(s.cuaternos, 10);
+        });
+
+        const resumenProvincia = {};
+
+        RD84_PROVINCIAS.forEach(p => {
+
+            const registros = ordenados.filter(
+                r => r.provincia === p
+            );
+
+            resumenProvincia[p] = {
+                registros: registros.length,
+                sucesiones: 0
+            };
+        });
+
+        Object.values(tramos).forEach(t => {
+            resumenProvincia[t.provincia].sucesiones +=
+                t.cantidad;
+        });
+
+        const informe = {
+            version: RD84_DIAG_VERSION,
+            fecha: new Date().toLocaleString(),
+            registrosLeidos: historial.length,
+            registrosValidos: ordenados.length,
+            totalComparaciones,
+            totalSucesiones,
+            cantidadPatrones: Object.keys(sucesiones).length,
+            cantidadTramos: Object.keys(tramos).length,
+            errores,
+            resumenProvincia,
+            tramos,
+            sucesiones
+        };
+
+        window.RD84_DIAGNOSTICO_SUCESIONES = informe;
+
+        const lineas = [
+            "🧠 DIAGNOSTICO DEL MOTOR DE SUCESIONES",
+            "======================================",
+            "Version: " + informe.version,
+            "Fecha: " + informe.fecha,
+            "",
+            "BASE HISTORICA",
+            "Registros leidos: " + informe.registrosLeidos,
+            "Registros validos: " + informe.registrosValidos,
+            "Comparaciones realizadas: " + totalComparaciones,
+            "Sucesiones validas: " + totalSucesiones,
+            "Patrones diferentes: " + informe.cantidadPatrones,
+            "Tramos con datos: " + informe.cantidadTramos,
+            "",
+            "CONTROL DE CALIDAD",
+            "Fechas o registros invalidos: " +
+                errores.fechasInvalidas,
+            "Duplicados fecha/turno: " +
+                errores.registrosDuplicados,
+            "Saltos o discontinuidades: " +
+                errores.saltosDeTurno,
+            "",
+            "RESUMEN POR PROVINCIA"
+        ];
+
+        Object.entries(resumenProvincia).forEach(
+            ([p,d]) => {
+                lineas.push(
+                    p + ": " + d.registros +
+                    " registros / " + d.sucesiones +
+                    " sucesiones"
+                );
+            }
+        );
+
+        lineas.push(
+            "",
+            "RESULTADOS POR TRAMO Y PROVINCIA"
+        );
+
+        Object.values(tramos)
+            .sort((a,b) =>
+                a.provincia.localeCompare(b.provincia) ||
+                nombresTramos.indexOf(a.tramo) -
+                nombresTramos.indexOf(b.tramo)
+            )
+            .forEach(t => {
+
+                lineas.push(
+                    "",
+                    t.provincia + " — " + t.tramo,
+                    "Transiciones: " + t.cantidad,
+                    "Ambos de origen: " +
+                        t.topAmbosOrigen
+                            .slice(0,5)
+                            .map(x => x.numero + "(" + x.cantidad + ")")
+                            .join(", "),
+                    "Ambos destino: " +
+                        t.topAmbosDestino
+                            .slice(0,5)
+                            .map(x => x.numero + "(" + x.cantidad + ")")
+                            .join(", "),
+                    "Ternos destino: " +
+                        t.topTernosDestino
+                            .slice(0,5)
+                            .map(x => x.numero + "(" + x.cantidad + ")")
+                            .join(", "),
+                    "Cuaternos destino: " +
+                        t.topCuaternosDestino
+                            .slice(0,5)
+                            .map(x => x.numero + "(" + x.cantidad + ")")
+                            .join(", ")
+                );
+            });
+
+        lineas.push(
+            "",
+            "DIAGNOSTICO FINAL",
+            "El informe es descriptivo.",
+            "Todavia no mide aciertos predictivos.",
+            "La base original no fue modificada."
+        );
+
+        if (salida) {
+            salida.textContent = lineas.join("\n");
+        }
+
+        console.log(
+            "RD84 DIAGNOSTICO DE SUCESIONES:",
+            informe
+        );
+
+        return informe;
+
+    } catch(error) {
+
+        console.error(
+            "ERROR DIAGNOSTICO SUCESIONES:",
+            error
+        );
+
+        if (salida) {
+            salida.textContent =
+                "ERROR EN DIAGNOSTICO:\n" +
+                (error.message || error);
+        }
+
+        throw error;
+    }
+}
+
+function RD84_DIAG_instalar() {
+
+    const panel = document.getElementById(
+        "RD84_PANEL_DIRECTOR"
+    );
+
+    if (!panel) return false;
+
+    if (document.getElementById(
+        "RD84_DIAG_BOTON"
+    )) return true;
+
+    const seccion = document.createElement("div");
+
+    seccion.className = "rd84-seccion";
+
+    const titulo = document.createElement("h3");
+    titulo.textContent =
+        "🧠 Diagnóstico del motor de sucesiones";
+
+    const descripcion = document.createElement("p");
+    descripcion.textContent =
+        "Analiza continuidades, ambos, ternos y cuaternos por provincia y turno.";
+
+    const boton = document.createElement("button");
+    boton.id = "RD84_DIAG_BOTON";
+    boton.className = "rd84-verde";
+    boton.textContent =
+        "ANALIZAR MOTOR DE SUCESIONES";
+
+    const resultado = document.createElement("div");
+    resultado.id = "RD84_DIAG_RESULTADO";
+    resultado.className = "rd84-salida";
+    resultado.textContent =
+        "Esperando diagnóstico de sucesiones...";
+
+    seccion.appendChild(titulo);
+    seccion.appendChild(descripcion);
+    seccion.appendChild(boton);
+    seccion.appendChild(resultado);
+
+    panel.appendChild(seccion);
+
+    boton.onclick = async function() {
+
+        boton.disabled = true;
+        boton.textContent = "ANALIZANDO...";
+
+        try {
+            await RD84_DIAG_ejecutar();
+        } catch(error) {
+            console.error(error);
+        } finally {
+            boton.disabled = false;
+            boton.textContent =
+                "ANALIZAR MOTOR DE SUCESIONES";
+        }
+    };
+
+    return true;
+}
+
+(function RD84_DIAG_INICIAR() {
+
+    function intentar() {
+
+        if (!RD84_DIAG_instalar()) {
+            setTimeout(intentar, 500);
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener(
+            "DOMContentLoaded",
+            intentar,
+            { once: true }
+        );
+    } else {
+        intentar();
+    }
+
+})();
+
+//////////////////////////////////////////////////////////////
+// FIN BLOQUE 8
+//////////////////////////////////////////////////////////////
+    
     
 </script> 
     

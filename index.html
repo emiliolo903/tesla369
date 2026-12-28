@@ -19979,6 +19979,643 @@ console.log(
   );
 
 })();
+
+    /* =========================================================
+   EMI TESLA PRO — ROBOT DIRECTOR
+   BLOQUE 7 — MOTOR NEURONAL ADAPTATIVO V1
+   Aprende únicamente primera posición de 7 provincias.
+   Excluye completamente Correntina independiente.
+========================================================= */
+
+const RD84_ML_VERSION = "RD84_ML_V1";
+const RD84_ML_OCULTAR_CORR = true;
+
+let RD84_ML_MODELO = null;
+let RD84_ML_INFORME = null;
+let RD84_ML_OCUPADO = false;
+
+function RD84_ML_azar() {
+    return (Math.random() - 0.5) * 0.12;
+}
+
+function RD84_ML_sigmoid(x) {
+    return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, x))));
+}
+
+function RD84_ML_softmax(valores) {
+    const max = Math.max(...valores);
+    const exps = valores.map(x => Math.exp(x - max));
+    const suma = exps.reduce((a,b) => a+b, 0) || 1;
+    return exps.map(x => x / suma);
+}
+
+function RD84_ML_clave(r) {
+    return [
+        r.fecha,
+        r.turno,
+        r.provincia
+    ].join("|");
+}
+
+function RD84_ML_ordenar(datos) {
+    const ordenTurno = {
+        PREVIA: 1,
+        PRIMERA: 2,
+        MATUTINA: 3,
+        VESPERTINA: 4,
+        NOCTURNA: 5
+    };
+
+    return [...datos].sort((a,b) => {
+        const fa = String(a.fecha).slice(0,10);
+        const fb = String(b.fecha).slice(0,10);
+
+        if (fa !== fb) return fa.localeCompare(fb);
+
+        return (ordenTurno[a.turno] || 9) -
+               (ordenTurno[b.turno] || 9);
+    });
+}
+
+/* Una entrada por provincia, fecha y turno.
+   Si hay dos números distintos para la misma clave,
+   se excluye esa clave para evitar duplicados dudosos. */
+
+function RD84_ML_LIMPIAR(datos) {
+    const grupos = new Map();
+
+    for (const r of datos || []) {
+        const provincia = RD84_normalizar(r.provincia);
+        const turno = RD84_normalizar(r.turno);
+        const numero = RD84_numero4(r.numero);
+        const fecha = String(r.fecha || "").slice(0,10);
+
+        if (!RD84_PROVINCIAS.includes(provincia)) continue;
+        if (!RD84_TURNOS.includes(turno)) continue;
+        if (!/^\d{4}$/.test(numero)) continue;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) continue;
+
+        const registro = { fecha, turno, provincia, numero };
+        const clave = RD84_ML_clave(registro);
+
+        if (!grupos.has(clave)) grupos.set(clave, []);
+        grupos.get(clave).push(registro);
+    }
+
+    const limpios = [];
+    let duplicados = 0;
+    let ambiguos = 0;
+
+    for (const lista of grupos.values()) {
+        const unicos = [...new Set(lista.map(x => x.numero))];
+
+        if (unicos.length > 1) {
+            ambiguos++;
+            continue;
+        }
+
+        limpios.push(lista[0]);
+
+        if (lista.length > 1) duplicados += lista.length - 1;
+    }
+
+    return {
+        registros: RD84_ML_ordenar(limpios),
+        duplicados,
+        ambiguos
+    };
+}
+
+/* Entrada neuronal:
+   últimos tres resultados de la provincia,
+   provincia y turno que se quiere aprender. */
+
+function RD84_ML_ENTRADA(historial, provincia, turno) {
+    const entrada = new Array(132).fill(0);
+
+    const anteriores = historial.slice(-3);
+
+    anteriores.forEach((r, indice) => {
+        const numero = RD84_numero4(r.numero);
+
+        for (let p = 0; p < 4; p++) {
+            const digito = Number(numero[p]);
+            entrada[indice * 40 + p * 10 + digito] = 1;
+        }
+    });
+
+    const ip = RD84_PROVINCIAS.indexOf(provincia);
+    const it = RD84_TURNOS.indexOf(turno);
+
+    if (ip >= 0) entrada[120 + ip] = 1;
+    if (it >= 0) entrada[127 + it] = 1;
+
+    return entrada;
+}
+
+function RD84_ML_CREAR_MODELO() {
+    const entradas = 132;
+    const ocultas = 16;
+    const salidas = 40;
+
+    const W1 = Array.from(
+        {length: entradas},
+        () => Array.from({length: ocultas}, RD84_ML_azar)
+    );
+
+    const B1 = new Array(ocultas).fill(0);
+
+    const W2 = Array.from(
+        {length: ocultas},
+        () => Array.from({length: salidas}, RD84_ML_azar)
+    );
+
+    const B2 = new Array(salidas).fill(0);
+
+    return {
+        version: RD84_ML_VERSION,
+        W1, B1, W2, B2,
+        entrenado: false,
+        fecha: null
+    };
+}
+
+function RD84_ML_PREDECIR(modelo, entrada) {
+    const ocultas = modelo.B1.map((b,j) => {
+        let suma = b;
+
+        for (let i = 0; i < entrada.length; i++) {
+            suma += entrada[i] * modelo.W1[i][j];
+        }
+
+        return Math.tanh(suma);
+    });
+
+    const logits = modelo.B2.map((b,k) => {
+        let suma = b;
+
+        for (let j = 0; j < ocultas.length; j++) {
+            suma += ocultas[j] * modelo.W2[j][k];
+        }
+
+        return suma;
+    });
+
+    return [0,1,2,3].map(pos =>
+        RD84_ML_softmax(logits.slice(pos * 10, pos * 10 + 10))
+    );
+}
+
+function RD84_ML_EJEMPLOS(historial) {
+    const ejemplos = [];
+
+    for (const provincia of RD84_PROVINCIAS) {
+        const lista = RD84_ML_ordenar(
+            historial.filter(r => r.provincia === provincia)
+        );
+
+        for (let i = 3; i < lista.length; i++) {
+            const anteriores = lista.slice(i - 3, i);
+            const actual = lista[i];
+
+            ejemplos.push({
+                entrada: RD84_ML_ENTRADA(
+                    anteriores,
+                    provincia,
+                    actual.turno
+                ),
+                objetivo: actual.numero,
+                fecha: actual.fecha,
+                provincia,
+                turno: actual.turno
+            });
+        }
+    }
+
+    return ejemplos;
+}
+
+function RD84_ML_ENTRENAR_EPOCA(modelo, ejemplos, tasa = 0.018) {
+    let perdida = 0;
+
+    for (const ejemplo of ejemplos) {
+        const x = ejemplo.entrada;
+        const objetivo = ejemplo.objetivo;
+
+        const h = modelo.B1.map((b,j) => {
+            let suma = b;
+
+            for (let i = 0; i < x.length; i++) {
+                suma += x[i] * modelo.W1[i][j];
+            }
+
+            return Math.tanh(suma);
+        });
+
+        const logits = modelo.B2.map((b,k) => {
+            let suma = b;
+
+            for (let j = 0; j < h.length; j++) {
+                suma += h[j] * modelo.W2[j][k];
+            }
+
+            return suma;
+        });
+
+        const probabilidades = [0,1,2,3].map(pos =>
+            RD84_ML_softmax(logits.slice(pos * 10, pos * 10 + 10))
+        );
+
+        const errorSalida = new Array(40).fill(0);
+
+        for (let pos = 0; pos < 4; pos++) {
+            const real = Number(objetivo[pos]);
+            const probs = probabilidades[pos];
+
+            perdida -= Math.log(Math.max(1e-9, probs[real]));
+
+            for (let d = 0; d < 10; d++) {
+                errorSalida[pos * 10 + d] =
+                    probs[d] - (d === real ? 1 : 0);
+            }
+        }
+
+        const errorOculto = new Array(h.length).fill(0);
+
+        for (let j = 0; j < h.length; j++) {
+            for (let k = 0; k < 40; k++) {
+                errorOculto[j] +=
+                    errorSalida[k] * modelo.W2[j][k];
+            }
+        }
+
+        for (let j = 0; j < h.length; j++) {
+            for (let k = 0; k < 40; k++) {
+                modelo.W2[j][k] -=
+                    tasa * h[j] * errorSalida[k];
+            }
+        }
+
+        for (let k = 0; k < 40; k++) {
+            modelo.B2[k] -= tasa * errorSalida[k];
+        }
+
+        for (let i = 0; i < x.length; i++) {
+            for (let j = 0; j < h.length; j++) {
+                const gradiente =
+                    errorOculto[j] * (1 - h[j] * h[j]);
+
+                modelo.W1[i][j] -=
+                    tasa * x[i] * gradiente;
+            }
+        }
+
+        for (let j = 0; j < h.length; j++) {
+            modelo.B1[j] -= tasa *
+                errorOculto[j] * (1 - h[j] * h[j]);
+        }
+    }
+
+    return perdida / Math.max(1, ejemplos.length);
+}
+
+async function RD84_ML_GUARDAR_MODELO(modelo) {
+    await RD84_abrirBase();
+
+    await RD84_guardar("aprendizaje", {
+        tipo: "MODELO_NEURONAL_RD84",
+        version: modelo.version,
+        modelo,
+        fechaEntrenamiento: new Date().toISOString()
+    });
+}
+
+async function RD84_ML_CARGAR_MODELO() {
+    await RD84_abrirBase();
+
+    const registros = await RD84_leer("aprendizaje");
+
+    const ultimo = registros
+        .filter(x => x.tipo === "MODELO_NEURONAL_RD84")
+        .slice(-1)[0];
+
+    if (!ultimo || !ultimo.modelo) return null;
+
+    return ultimo.modelo;
+}
+
+/* Entrenamiento con separación cronológica:
+   80% para entrenar y 20% para evaluar.
+   Después vuelve a entrenar con todo el histórico. */
+
+async function RD84_ML_ENTRENAR() {
+    if (RD84_ML_OCUPADO) {
+        throw new Error("El entrenamiento ya está en marcha.");
+    }
+
+    RD84_ML_OCUPADO = true;
+
+    try {
+        const bruto = await RD84_leerHistorialApp();
+        const limpio = RD84_ML_LIMPIAR(bruto);
+
+        const ejemplos = RD84_ML_EJEMPLOS(limpio.registros);
+
+        if (ejemplos.length < 100) {
+            throw new Error(
+                "No hay suficientes sucesiones válidas para entrenar."
+            );
+        }
+
+        const corte = Math.floor(ejemplos.length * 0.8);
+        const entrenamiento = ejemplos.slice(0, corte);
+        const prueba = ejemplos.slice(corte);
+
+        let modeloPrueba = RD84_ML_CREAR_MODELO();
+
+        const perdidas = [];
+
+        for (let epoca = 0; epoca < 3; epoca++) {
+            perdidas.push(
+                RD84_ML_ENTRENAR_EPOCA(
+                    modeloPrueba,
+                    entrenamiento,
+                    0.012
+                )
+            );
+        }
+
+        let exactos = 0;
+        let ambos = 0;
+        let ternos = 0;
+
+        for (const ejemplo of prueba) {
+            const salida = RD84_ML_PREDECIR(
+                modeloPrueba,
+                ejemplo.entrada
+            );
+
+            const numero = salida.map(p =>
+                p.indexOf(Math.max(...p))
+            ).join("");
+
+            if (numero === ejemplo.objetivo) exactos++;
+            if (numero.slice(-2) === ejemplo.objetivo.slice(-2)) ambos++;
+            if (numero.slice(-3) === ejemplo.objetivo.slice(-3)) ternos++;
+        }
+
+        const modeloFinal = RD84_ML_CREAR_MODELO();
+
+        for (let epoca = 0; epoca < 3; epoca++) {
+            RD84_ML_ENTRENAR_EPOCA(
+                modeloFinal,
+                ejemplos,
+                0.012
+            );
+        }
+
+        modeloFinal.entrenado = true;
+        modeloFinal.fecha = new Date().toISOString();
+        modeloFinal.registros = limpio.registros.length;
+        modeloFinal.ejemplos = ejemplos.length;
+
+        RD84_ML_MODELO = modeloFinal;
+
+        await RD84_ML_GUARDAR_MODELO(modeloFinal);
+
+        RD84_ML_INFORME = {
+            estado: "ENTRENAMIENTO COMPLETADO",
+            registrosOriginales: bruto.length,
+            registrosValidos: limpio.registros.length,
+            duplicados: limpio.duplicados,
+            clavesAmbiguasExcluidas: limpio.ambiguos,
+            ejemplos: ejemplos.length,
+            ejemplosEntrenamiento: entrenamiento.length,
+            ejemplosPrueba: prueba.length,
+            aciertosExactos: exactos,
+            aciertosTerno: ternos,
+            aciertosAmbos: ambos,
+            perdidaPorEpoca: perdidas,
+            aclaracion:
+                "Evaluación cronológica de referencia. No representa una garantía de acierto."
+        };
+
+        return RD84_ML_INFORME;
+
+    } finally {
+        RD84_ML_OCUPADO = false;
+    }
+             }
+
+    
+   /* =========================================================
+   BLOQUE 8 — PREDICCIÓN NEURONAL
+========================================================= */
+
+function RD84_ML_RANKING(modelo, entrada) {
+    const probabilidades = RD84_ML_PREDECIR(modelo, entrada);
+    const ranking = [];
+
+    for (let a = 0; a < 10; a++) {
+        for (let b = 0; b < 10; b++) {
+            for (let c = 0; c < 10; c++) {
+                for (let d = 0; d < 10; d++) {
+                    const numero = `${a}${b}${c}${d}`;
+
+                    const puntos =
+                        probabilidades[0][a] *
+                        probabilidades[1][b] *
+                        probabilidades[2][c] *
+                        probabilidades[3][d];
+
+                    ranking.push({numero, puntos});
+                }
+            }
+        }
+    }
+
+    return ranking.sort((a,b) => b.puntos - a.puntos);
+}
+
+async function RD84_ML_GENERAR(provincia, turno, fechaObjetivo) {
+    provincia = RD84_normalizar(provincia);
+    turno = RD84_normalizar(turno);
+
+    if (!RD84_PROVINCIAS.includes(provincia)) {
+        throw new Error("Provincia no válida.");
+    }
+
+    if (!RD84_TURNOS.includes(turno)) {
+        throw new Error("Turno no válido.");
+    }
+
+    if (!RD84_ML_MODELO) {
+        RD84_ML_MODELO = await RD84_ML_CARGAR_MODELO();
+    }
+
+    if (!RD84_ML_MODELO) {
+        throw new Error("Primero tenés que entrenar el Robot.");
+    }
+
+    const historial = await RD84_leerHistorialApp();
+
+    const anteriores = RD84_ML_LIMPIAR(historial)
+        .registros
+        .filter(r =>
+            r.provincia === provincia &&
+            r.fecha < String(fechaObjetivo).slice(0,10)
+        );
+
+    if (anteriores.length < 3) {
+        throw new Error("Faltan resultados anteriores para esta provincia.");
+    }
+
+    const ultimos = anteriores.slice(-3);
+
+    const entrada = RD84_ML_ENTRADA(
+        ultimos,
+        provincia,
+        turno
+    );
+
+    const ranking = RD84_ML_RANKING(
+        RD84_ML_MODELO,
+        entrada
+    );
+
+    const principal = ranking[0];
+    const apoyo = ranking.find(x =>
+        x.numero !== principal.numero &&
+        x.numero.slice(-2) !== principal.numero.slice(-2)
+    ) || ranking[1];
+
+    const resultado = {
+        tipo: "PREDICCION_NEURONAL",
+        fechaObjetivo: String(fechaObjetivo).slice(0,10),
+        provincia,
+        turno,
+        principal: principal.numero,
+        apoyo: apoyo.numero,
+        registrosPrevios: anteriores.length,
+        modelo: RD84_ML_MODELO.version,
+        aclaracion:
+            "Son candidatos ordenados por el modelo; no son probabilidades reales de ganar."
+    };
+
+    await RD84_abrirBase();
+
+    await RD84_guardar("predicciones", {
+        tipoPrediccion: "NEURONAL",
+        ...resultado,
+        estado: "PENDIENTE"
+    });
+
+    return resultado;
+    }
+
+   /* =========================================================
+   BLOQUE 9 — PANEL DE ENTRENAMIENTO
+========================================================= */
+
+(function RD84_ML_PANEL() {
+    function instalar() {
+        const panel = document.getElementById("RD84_PANEL_DIRECTOR");
+
+        if (!panel || panel.dataset.mlInstalado === "1") return;
+
+        panel.dataset.mlInstalado = "1";
+
+        const seccion = document.createElement("div");
+        seccion.className = "rd84-seccion";
+
+        seccion.innerHTML = `
+            <h3>🧠 ENTRENAMIENTO NEURONAL</h3>
+            <button id="RD84_ML_ENTRENAR" class="rd84-verde">
+                ENTRENAR CON HISTÓRICO
+            </button>
+            <button id="RD84_ML_INFORME" class="rd84-secundario">
+                VER INFORME DE ENTRENAMIENTO
+            </button>
+            <button id="RD84_ML_GENERAR" class="rd84-secundario">
+                GENERAR PRINCIPAL Y APOYO
+            </button>
+            <div id="RD84_ML_ESTADO" class="rd84-salida">
+                Modelo todavía sin entrenar.
+            </div>
+        `;
+
+        panel.appendChild(seccion);
+
+        const mostrar = datos => {
+            document.getElementById("RD84_ML_ESTADO").textContent =
+                typeof datos === "string"
+                    ? datos
+                    : JSON.stringify(datos, null, 2);
+        };
+
+        document.getElementById("RD84_ML_ENTRENAR").onclick = async function() {
+            this.disabled = true;
+            mostrar("Entrenando modelo neuronal. Esperá...");
+
+            try {
+                const informe = await RD84_ML_ENTRENAR();
+                mostrar(informe);
+            } catch(e) {
+                mostrar("ERROR: " + (e.message || e));
+            } finally {
+                this.disabled = false;
+            }
+        };
+
+        document.getElementById("RD84_ML_INFORME").onclick = function() {
+            mostrar(RD84_ML_INFORME || "Todavía no hay un entrenamiento realizado.");
+        };
+
+        document.getElementById("RD84_ML_GENERAR").onclick = async function() {
+            this.disabled = true;
+
+            try {
+                const provincia =
+                    document.getElementById("RD84_PROVINCIA")?.value ||
+                    "CORRIENTES";
+
+                const turno =
+                    document.getElementById("RD84_TURNO")?.value ||
+                    "PRIMERA";
+
+                const fecha =
+                    document.getElementById("RD84_FECHA_OBJETIVO")?.value ||
+                    RD84_fechaISOlocal();
+
+                const resultado = await RD84_ML_GENERAR(
+                    provincia,
+                    turno,
+                    fecha
+                );
+
+                mostrar(resultado);
+
+            } catch(e) {
+                mostrar("ERROR: " + (e.message || e));
+            } finally {
+                this.disabled = false;
+            }
+        };
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", instalar);
+    } else {
+        instalar();
+    }
+
+    const observador = new MutationObserver(instalar);
+    observador.observe(document.body, {
+        childList: true,
+        subtree: true
+    });
+})();
+
     
 //////////////////////////////////////////////////////////////
 // FIN DEL BLOQUE

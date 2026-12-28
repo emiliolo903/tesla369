@@ -19596,173 +19596,257 @@ function RD84_DIAG_instalar() {
 // FIN BLOQUE 8
 //////////////////////////////////////////////////////////////
 
-//////////////////////////////////////////////////////////////
-// CORRECCIÓN FECHA ROBOT DIRECTOR
-//////////////////////////////////////////////////////////////
+/* =====================================================
+   EMI TESLA PRO — CORRECCIÓN DE HISTÓRICO
+   BLOQUE 10 — FECHAS Y AUDITORÍA
+===================================================== */
 
-if (typeof RD84_fechaISOestricta !== "function") {
+function RD84_ML_NORMALIZAR_FECHA(valor) {
+    if (valor === null || valor === undefined) return "";
 
-    function RD84_fechaISOestricta(valor) {
+    let s = String(valor).trim();
+    if (!s) return "";
 
-        if (!valor) return "";
+    // ISO: 2026-12-28 o 2026-12-28T...
+    let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
 
-        if (valor instanceof Date) {
-            if (isNaN(valor.getTime())) return "";
-            return valor.toISOString().slice(0, 10);
-        }
+    if (m) {
+        return RD84_ML_VALIDAR_FECHA(+m[1], +m[2], +m[3]);
+    }
 
-        const texto = String(valor).trim();
+    // Argentina: 28/12/2026 o 28-12-26
+    m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
 
-        let m = texto.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) {
+        let anio = +m[3];
+        if (anio < 100) anio += 2000;
 
-        if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+        return RD84_ML_VALIDAR_FECHA(anio, +m[2], +m[1]);
+    }
 
-        m = texto.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    // Formato compacto: 20261228
+    m = s.match(/^(\d{4})(\d{2})(\d{2})$/);
 
-        if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+    if (m) {
+        return RD84_ML_VALIDAR_FECHA(+m[1], +m[2], +m[3]);
+    }
 
+    return "";
+}
+
+function RD84_ML_VALIDAR_FECHA(anio, mes, dia) {
+    if (!anio || mes < 1 || mes > 12 || dia < 1 || dia > 31) {
         return "";
     }
-}
 
-//////////////////////////////////////////////////////////////
-// FIN CORRECCIÓN
-//////////////////////////////////////////////////////////////
-    
-    //////////////////////////////////////////////////////////////
-// ROBOT DIRECTOR — CONEXIÓN Y AUDITORÍA DE BASE PRINCIPAL
-// SOLO PRIMERA POSICIÓN DE LAS 7 PROVINCIAS
-// CORRENTINA INDEPENDIENTE: EXCLUIDA
-//////////////////////////////////////////////////////////////
+    const fecha = new Date(Date.UTC(anio, mes - 1, dia));
 
-async function RD84_leerHistorialApp() {
-
-    await abrirBaseV48();
-
-    const registros = await leerV48(STORES_V48.historico);
-
-    const historial = [];
-
-    for (const d of (registros || [])) {
-
-        const provincia = RD84_normalizar(d.provincia);
-        const turno = RD84_normalizar(d.turno);
-        const fecha = RD84_fechaISOestricta(d.fecha);
-
-        // SOLO LAS SIETE PROVINCIAS PRINCIPALES
-        if (!RD84_PROVINCIAS.includes(provincia)) continue;
-
-        // SOLO LOS CINCO TURNOS
-        if (!RD84_TURNOS.includes(turno)) continue;
-
-        if (!fecha) continue;
-
-        // SOLO EL NÚMERO DE LA PRIMERA POSICIÓN
-        const valor = d.numero;
-
-        let numero = "";
-
-        if (
-            typeof valor === "number" &&
-            Number.isInteger(valor) &&
-            valor >= 0 &&
-            valor <= 9999
-        ) {
-            numero = String(valor).padStart(4, "0");
-        } else {
-            const texto = String(valor ?? "").trim();
-
-            if (/^\d{4}$/.test(texto)) {
-                numero = texto;
-            }
-        }
-
-        if (!/^\d{4}$/.test(numero)) continue;
-
-        historial.push({
-            fecha,
-            turno,
-            provincia,
-            numero
-        });
+    if (
+        fecha.getUTCFullYear() !== anio ||
+        fecha.getUTCMonth() !== mes - 1 ||
+        fecha.getUTCDate() !== dia
+    ) {
+        return "";
     }
 
-    RD84_HISTORIAL = historial;
-
-    return historial;
+    return [
+        String(anio).padStart(4, "0"),
+        String(mes).padStart(2, "0"),
+        String(dia).padStart(2, "0")
+    ].join("-");
 }
 
+function RD84_ML_LIMPIAR(datos) {
+    const grupos = new Map();
 
-async function RD84_auditarBaseCompleta() {
-
-    const datos = await RD84_leerHistorialApp();
-
-    const conteoProvincia = {};
-    const conteoTurno = {};
-
-    RD84_PROVINCIAS.forEach(p => {
-        conteoProvincia[p] = 0;
-    });
-
-    RD84_TURNOS.forEach(t => {
-        conteoTurno[t] = 0;
-    });
-
-    datos.forEach(r => {
-        conteoProvincia[r.provincia]++;
-        conteoTurno[r.turno]++;
-    });
-
-    const provinciasConDatos =
-        Object.values(conteoProvincia)
-            .filter(c => c > 0).length;
-
-    const informe = {
-
-        fuente: "BASE HISTORICA PRINCIPAL V48",
-
-        registrosHistoricos: datos.length,
-
-        totalSucesiones:
-            RD84_analizarSucesiones(datos)
-                ? Object.keys(
-                    RD84_analizarSucesiones(datos)
-                ).length
-                : 0,
-
-        provinciasConDatos,
-
-        totalProvincias: 7,
-
-        totalTurnos: 5,
-
-        conteoProvincia,
-
-        conteoTurno,
-
-        criterio:
-            "Solo número de cuatro cifras de primera posición.",
-
-        correntina20Posiciones:
-            "EXCLUIDA COMPLETAMENTE",
-
-        estado:
-            datos.length > 0
-                ? "BASE LEÍDA"
-                : "SIN REGISTROS VÁLIDOS"
+    const auditoria = {
+        originales: (datos || []).length,
+        fechaInvalida: 0,
+        provinciaInvalida: 0,
+        turnoInvalido: 0,
+        numeroInvalido: 0,
+        registrosEvaluados: 0,
+        duplicados: 0,
+        ambiguos: 0,
+        validos: 0,
+        ejemplosAmbiguos: []
     };
 
-    console.log(
-        "🤖 INFORME ROBOT DIRECTOR",
-        informe
-    );
+    for (const r of datos || []) {
+        const fecha = RD84_ML_NORMALIZAR_FECHA(r.fecha);
+        const provincia = RD84_normalizar(r.provincia);
+        const turno = RD84_normalizar(r.turno);
+        const numero = RD84_numero4(r.numero);
 
-    return informe;
+        if (!fecha) {
+            auditoria.fechaInvalida++;
+            continue;
+        }
+
+        if (!RD84_PROVINCIAS.includes(provincia)) {
+            auditoria.provinciaInvalida++;
+            continue;
+        }
+
+        if (!RD84_TURNOS.includes(turno)) {
+            auditoria.turnoInvalido++;
+            continue;
+        }
+
+        if (!/^\d{4}$/.test(numero)) {
+            auditoria.numeroInvalido++;
+            continue;
+        }
+
+        auditoria.registrosEvaluados++;
+
+        const registro = { fecha, turno, provincia, numero };
+        const clave = RD84_ML_clave(registro);
+
+        if (!grupos.has(clave)) grupos.set(clave, []);
+        grupos.get(clave).push(registro);
+    }
+
+    const limpios = [];
+
+    for (const [clave, lista] of grupos.entries()) {
+        const numeros = [...new Set(lista.map(x => x.numero))];
+
+        if (numeros.length > 1) {
+            auditoria.ambiguos++;
+
+            if (auditoria.ejemplosAmbiguos.length < 20) {
+                auditoria.ejemplosAmbiguos.push({
+                    clave,
+                    numeros,
+                    cantidadRegistros: lista.length
+                });
+            }
+
+            continue;
+        }
+
+        limpios.push(lista[0]);
+
+        auditoria.duplicados += lista.length - 1;
+    }
+
+    auditoria.validos = limpios.length;
+
+    return {
+        registros: RD84_ML_ordenar(limpios),
+        duplicados: auditoria.duplicados,
+        ambiguos: auditoria.ambiguos,
+        auditoria
+    };
 }
 
-console.log(
-    "🤖 ROBOT DIRECTOR: BLOQUE DE CONEXIÓN PRINCIPAL CARGADO"
-);
+/* =====================================================
+   ENTRENAMIENTO CON AUDITORÍA DETALLADA
+===================================================== */
+
+async function RD84_ML_ENTRENAR() {
+    if (RD84_ML_OCUPADO) {
+        throw new Error("El entrenamiento ya está en marcha.");
+    }
+
+    RD84_ML_OCUPADO = true;
+
+    try {
+        const bruto = await RD84_leerHistorialApp();
+        const limpio = RD84_ML_LIMPIAR(bruto);
+
+        const ejemplos = RD84_ML_EJEMPLOS(limpio.registros);
+
+        if (ejemplos.length < 100) {
+            throw new Error(
+                "No hay suficientes sucesiones válidas. Revisá la auditoría."
+            );
+        }
+
+        const corte = Math.floor(ejemplos.length * 0.8);
+
+        const entrenamiento = ejemplos.slice(0, corte);
+        const prueba = ejemplos.slice(corte);
+
+        const modeloPrueba = RD84_ML_CREAR_MODELO();
+        const perdidas = [];
+
+        for (let epoca = 0; epoca < 3; epoca++) {
+            perdidas.push(
+                RD84_ML_ENTRENAR_EPOCA(
+                    modeloPrueba,
+                    entrenamiento,
+                    0.012
+                )
+            );
+        }
+
+        let exactos = 0;
+        let ternos = 0;
+        let ambos = 0;
+
+        for (const ejemplo of prueba) {
+            const salida = RD84_ML_PREDECIR(
+                modeloPrueba,
+                ejemplo.entrada
+            );
+
+            const numero = salida.map(p =>
+                p.indexOf(Math.max(...p))
+            ).join("");
+
+            if (numero === ejemplo.objetivo) exactos++;
+            if (numero.slice(-3) === ejemplo.objetivo.slice(-3)) ternos++;
+            if (numero.slice(-2) === ejemplo.objetivo.slice(-2)) ambos++;
+        }
+
+        const modeloFinal = RD84_ML_CREAR_MODELO();
+
+        for (let epoca = 0; epoca < 3; epoca++) {
+            RD84_ML_ENTRENAR_EPOCA(
+                modeloFinal,
+                ejemplos,
+                0.012
+            );
+        }
+
+        modeloFinal.entrenado = true;
+        modeloFinal.fecha = new Date().toISOString();
+        modeloFinal.registros = limpio.registros.length;
+        modeloFinal.ejemplos = ejemplos.length;
+
+        RD84_ML_MODELO = modeloFinal;
+
+        await RD84_ML_GUARDAR_MODELO(modeloFinal);
+
+        RD84_ML_INFORME = {
+            estado: "ENTRENAMIENTO COMPLETADO",
+            auditoria: limpio.auditoria,
+            registrosOriginales: bruto.length,
+            registrosValidos: limpio.registros.length,
+            duplicados: limpio.duplicados,
+            clavesAmbiguasExcluidas: limpio.ambiguos,
+            ejemplos: ejemplos.length,
+            ejemplosEntrenamiento: entrenamiento.length,
+            ejemplosPrueba: prueba.length,
+            aciertosExactos: exactos,
+            aciertosTerno: ternos,
+            aciertosAmbos: ambos,
+            perdidaPorEpoca: perdidas,
+            aclaracion:
+                "Evaluación cronológica de referencia, no garantía de acierto."
+        };
+
+        return RD84_ML_INFORME;
+
+    } finally {
+        RD84_ML_OCUPADO = false;
+    }
+}
+
+
+        
 /* =====================================================
    EMI TESLA PRO — ROBOT DIRECTOR IA INTEGRAL V1
    INDEX 86

@@ -19595,7 +19595,145 @@ function RD84_DIAG_instalar() {
 //////////////////////////////////////////////////////////////
 // FIN BLOQUE 8
 //////////////////////////////////////////////////////////////
-    
+
+    //////////////////////////////////////////////////////////////
+// ROBOT DIRECTOR — CONEXIÓN Y AUDITORÍA DE BASE PRINCIPAL
+// SOLO PRIMERA POSICIÓN DE LAS 7 PROVINCIAS
+// CORRENTINA INDEPENDIENTE: EXCLUIDA
+//////////////////////////////////////////////////////////////
+
+async function RD84_leerHistorialApp() {
+
+    await abrirBaseV48();
+
+    const registros = await leerV48(STORES_V48.historico);
+
+    const historial = [];
+
+    for (const d of (registros || [])) {
+
+        const provincia = RD84_normalizar(d.provincia);
+        const turno = RD84_normalizar(d.turno);
+        const fecha = RD84_fechaISOestricta(d.fecha);
+
+        // SOLO LAS SIETE PROVINCIAS PRINCIPALES
+        if (!RD84_PROVINCIAS.includes(provincia)) continue;
+
+        // SOLO LOS CINCO TURNOS
+        if (!RD84_TURNOS.includes(turno)) continue;
+
+        if (!fecha) continue;
+
+        // SOLO EL NÚMERO DE LA PRIMERA POSICIÓN
+        const valor = d.numero;
+
+        let numero = "";
+
+        if (
+            typeof valor === "number" &&
+            Number.isInteger(valor) &&
+            valor >= 0 &&
+            valor <= 9999
+        ) {
+            numero = String(valor).padStart(4, "0");
+        } else {
+            const texto = String(valor ?? "").trim();
+
+            if (/^\d{4}$/.test(texto)) {
+                numero = texto;
+            }
+        }
+
+        if (!/^\d{4}$/.test(numero)) continue;
+
+        historial.push({
+            fecha,
+            turno,
+            provincia,
+            numero
+        });
+    }
+
+    RD84_HISTORIAL = historial;
+
+    return historial;
+}
+
+
+async function RD84_auditarBaseCompleta() {
+
+    const datos = await RD84_leerHistorialApp();
+
+    const conteoProvincia = {};
+    const conteoTurno = {};
+
+    RD84_PROVINCIAS.forEach(p => {
+        conteoProvincia[p] = 0;
+    });
+
+    RD84_TURNOS.forEach(t => {
+        conteoTurno[t] = 0;
+    });
+
+    datos.forEach(r => {
+        conteoProvincia[r.provincia]++;
+        conteoTurno[r.turno]++;
+    });
+
+    const provinciasConDatos =
+        Object.values(conteoProvincia)
+            .filter(c => c > 0).length;
+
+    const informe = {
+
+        fuente: "BASE HISTORICA PRINCIPAL V48",
+
+        registrosHistoricos: datos.length,
+
+        totalSucesiones:
+            RD84_analizarSucesiones(datos)
+                ? Object.keys(
+                    RD84_analizarSucesiones(datos)
+                ).length
+                : 0,
+
+        provinciasConDatos,
+
+        totalProvincias: 7,
+
+        totalTurnos: 5,
+
+        conteoProvincia,
+
+        conteoTurno,
+
+        criterio:
+            "Solo número de cuatro cifras de primera posición.",
+
+        correntina20Posiciones:
+            "EXCLUIDA COMPLETAMENTE",
+
+        estado:
+            datos.length > 0
+                ? "BASE LEÍDA"
+                : "SIN REGISTROS VÁLIDOS"
+    };
+
+    console.log(
+        "🤖 INFORME ROBOT DIRECTOR",
+        informe
+    );
+
+    return informe;
+}
+
+console.log(
+    "🤖 ROBOT DIRECTOR: BLOQUE DE CONEXIÓN PRINCIPAL CARGADO"
+);
+
+//////////////////////////////////////////////////////////////
+// FIN DEL BLOQUE
+//////////////////////////////////////////////////////////////
     
 </script> 
     

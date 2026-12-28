@@ -19763,7 +19763,223 @@ async function RD84_auditarBaseCompleta() {
 console.log(
     "🤖 ROBOT DIRECTOR: BLOQUE DE CONEXIÓN PRINCIPAL CARGADO"
 );
+/* =====================================================
+   EMI TESLA PRO — ROBOT DIRECTOR IA INTEGRAL V1
+   INDEX 86
+===================================================== */
 
+(function RD84_INSTALAR_INTEGRACION_INTEGRAL(){
+
+  if (window.__RD84_INTEGRACION_INTEGRAL_V1__) return;
+  window.__RD84_INTEGRACION_INTEGRAL_V1__ = true;
+
+  const estado = {
+    ocupado: false,
+    firmaBase: "",
+    ultimoInforme: null,
+    motores: []
+  };
+
+  function registrar(nombre, ok, detalle){
+    estado.motores.push({
+      nombre,
+      ok: !!ok,
+      detalle: String(detalle || "")
+    });
+  }
+
+  async function ejecutarMotor(nombre, fn){
+
+    if (typeof fn !== "function") {
+      registrar(nombre, false, "Función no disponible.");
+      return false;
+    }
+
+    try {
+      const r = await fn();
+
+      if (r && r.ok === false) {
+        registrar(nombre, false,
+          r.mensaje || "No pudo completar.");
+        return false;
+      }
+
+      registrar(nombre, true, "Ejecutado.");
+      return true;
+
+    } catch(e) {
+
+      registrar(nombre, false,
+        e && e.message ? e.message : e);
+
+      console.warn("RD84 integración:", nombre, e);
+      return false;
+    }
+  }
+
+  async function preparar(){
+
+    if (estado.ocupado) return estado.ultimoInforme;
+
+    estado.ocupado = true;
+    estado.motores = [];
+
+    try {
+
+      if (typeof RD84_abrirBase === "function") {
+        await RD84_abrirBase();
+      }
+
+      if (typeof RD84_leerHistorialApp !== "function") {
+        throw new Error(
+          "No está disponible el lector histórico V48."
+        );
+      }
+
+      const hist = await RD84_leerHistorialApp();
+
+      const firma =
+        String(hist.length) + "|" +
+        String(hist.length ? hist[hist.length-1].fecha : "") + "|" +
+        String(hist.length ? hist[hist.length-1].numero : "");
+
+      if (firma !== estado.firmaBase) {
+
+        await ejecutarMotor(
+          "Orquestador IA V61",
+          window.ejecutarSistemaInteligenteV61
+        );
+
+        await ejecutarMotor(
+          "Aprendizaje Bloque 11",
+          window.ejecutarBloque11IA
+        );
+
+        await ejecutarMotor(
+          "Análisis histórico RD84",
+          window.RD84_ejecutarAnalisis
+        );
+
+        await ejecutarMotor(
+          "Multiventana V60",
+          window.construirBloque12V60
+        );
+
+        estado.firmaBase = firma;
+
+      } else {
+
+        registrar(
+          "Memorias IA",
+          true,
+          "Base sin cambios; se reutiliza el aprendizaje."
+        );
+
+        await ejecutarMotor(
+          "Análisis histórico RD84",
+          window.RD84_ejecutarAnalisis
+        );
+      }
+
+      estado.ultimoInforme = {
+        ok: true,
+        registrosPrimeraPosicion: hist.length,
+        provincias: 7,
+        motores: estado.motores.slice(),
+        advertencia:
+          "La efectividad debe comprobarse con backtesting cronológico."
+      };
+
+      window.RD84_INFORME_INTEGRAL =
+        estado.ultimoInforme;
+
+      return estado.ultimoInforme;
+
+    } finally {
+
+      estado.ocupado = false;
+
+    }
+  }
+
+  window.RD84_prepararCerebroIntegral = preparar;
+  /* ==============================================
+     CONEXIÓN CON EL GENERADOR ORIGINAL
+  ============================================== */
+
+  const generadorOriginal =
+    window.RD84_generarPrediccionGlobal;
+
+  if (typeof generadorOriginal === "function") {
+
+    window.RD84_generarPrediccionGlobal =
+      async function(turno, fechaObjetivo){
+
+        try {
+
+          const informe = await preparar();
+
+          const resultado =
+            await generadorOriginal.apply(this, arguments);
+
+          if (resultado && resultado.prediccion) {
+
+            resultado.prediccion.integracionIA = {
+
+              version: "INTEGRAL_V1",
+
+              motoresEjecutados:
+                (informe.motores || [])
+                .filter(x => x.ok)
+                .map(x => x.nombre),
+
+              motoresConProblemas:
+                (informe.motores || [])
+                .filter(x => !x.ok)
+                .map(x => x.nombre),
+
+              registrosPrimeraPosicion:
+                informe.registrosPrimeraPosicion
+            };
+
+            resultado.prediccion.aclaracionIntegracion =
+              informe.advertencia;
+          }
+
+          return resultado;
+
+        } catch(e) {
+
+          console.error("RD84 Robot Integral:", e);
+
+          return {
+            ok: false,
+            mensaje:
+              "No se pudo preparar la integración IA: " +
+              (e.message || e)
+          };
+        }
+      };
+  }
+
+  /* ==============================================
+     INFORME DEL CEREBRO INTEGRAL
+  ============================================== */
+
+  window.RD84_informeCerebroIntegral =
+    async function(){
+
+      const r = await preparar();
+
+      return JSON.parse(JSON.stringify(r));
+    };
+
+  console.info(
+    "ROBOT DIRECTOR IA INTEGRAL V1 INSTALADO"
+  );
+
+})();
+    
 //////////////////////////////////////////////////////////////
 // FIN DEL BLOQUE
 //////////////////////////////////////////////////////////////

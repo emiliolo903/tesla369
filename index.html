@@ -16884,4067 +16884,699 @@ CORR_estado(
 // FIN MÓDULO CORRENTINA
 //////////////////////////////////////////////////////////////   
 
-//////////////////////////////////////////////////////
-// EMI TESLA PRO — ROBOT DIRECTOR IA
-// INDEX 84 — BLOQUE 1
-// CONEXIÓN, MEMORIA Y LECTURA HISTÓRICA
-//////////////////////////////////////////////////////
+/* ============================================================
+   EMI TESLA PRO — ROBOT DIRECTOR NUEVO V1
+   INDEX 88 — REEMPLAZO COMPLETO DEL ROBOT ANTERIOR
+   - Lee exclusivamente historico de V48 (primera posicion)
+   - Siete provincias; no toca Correntina independiente
+   - Sin Tesla ni motores neuronales anteriores
+   - Principal + apoyo (ambos)
+   - Backtest cronologico sin mirar el futuro
+   ============================================================ */
 
-const RD84_DB_NAME = "EMI_TESLA_ROBOT_DIRECTOR_V3";
-const RD84_DB_VERSION = 1;
+(function RD_NUEVO_INSTALAR(){
+  "use strict";
+  if (window.__RD_NUEVO_V1_INSTALADO__) return;
+  window.__RD_NUEVO_V1_INSTALADO__ = true;
 
-let RD84_DB = null;
-let RD84_HISTORIAL = [];
-let RD84_MEMORIA = {};
-let RD84_OCUPADO = false;
+  const DB_NAME = "EMI_TESLA_ROBOT_DIRECTOR_V3";
+  const DB_VERSION = 1;
+  const PROVINCIAS = ["CORRIENTES","CIUDAD","BONAERENSE","SANTA FE","CORDOBA","ENTRE RIOS","CHACO"];
+  const TURNOS = ["PREVIA","PRIMERA","MATUTINA","VESPERTINA","NOCTURNA"];
+  const ORDEN = Object.fromEntries(TURNOS.map((t,i)=>[t,i]));
+  const SIGUIENTE = {PREVIA:"PRIMERA",PRIMERA:"MATUTINA",MATUTINA:"VESPERTINA",VESPERTINA:"NOCTURNA",NOCTURNA:"PREVIA"};
+  let db = null;
+  let cache = [];
+  let ultimoInforme = null;
+  let ocupado = false;
 
-const RD84_PROVINCIAS = [
-    "CORRIENTES",
-    "CIUDAD",
-    "BONAERENSE",
-    "SANTA FE",
-    "CORDOBA",
-    "ENTRE RIOS",
-    "CHACO"
-];
+  const normalizarTexto = v => String(v ?? "").trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+  const numero4 = v => {
+    const x = String(v ?? "").replace(/\D/g,"");
+    return x ? x.slice(-4).padStart(4,"0") : "";
+  };
+  const ambos = v => numero4(v).slice(-2);
 
-const RD84_TURNOS = [
-    "PREVIA",
-    "PRIMERA",
-    "MATUTINA",
-    "VESPERTINA",
-    "NOCTURNA"
-];
+  function fechaISO(v){
+    if (v instanceof Date && !isNaN(v)) return `${v.getFullYear()}-${String(v.getMonth()+1).padStart(2,"0")}-${String(v.getDate()).padStart(2,"0")}`;
+    const s = String(v ?? "").trim();
+    let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (m) return `${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`;
+    m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+    if (m){ let y = Number(m[3]); if(y<100) y += y<70?2000:1900; return `${y}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`; }
+    m = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+    if(m) return `${m[1]}-${m[2]}-${m[3]}`;
+    return "";
+  }
 
-//////////////////////////////////////////////////////
-// CONEXIÓN A LA MEMORIA PROPIA
-//////////////////////////////////////////////////////
+  const fechaHoy = () => {
+    const d=new Date();
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  };
 
-function RD84_abrirBase() {
+  const clave = r => `${r.fecha}|${r.turno}|${r.provincia}`;
 
-    return new Promise((resolve, reject) => {
+  const ordenar = a => [...a].sort((x,y)=>
+    x.fecha.localeCompare(y.fecha) ||
+    (ORDEN[x.turno]??99)-(ORDEN[y.turno]??99) ||
+    x.provincia.localeCompare(y.provincia)
+  );
 
-        const request = indexedDB.open(
-            RD84_DB_NAME,
-            RD84_DB_VERSION
-        );
+  function abrirDB(){
+    return new Promise((resolve,reject)=>{
+      const q=indexedDB.open(DB_NAME,DB_VERSION);
 
-        request.onupgradeneeded = function(e) {
-
-            const db = e.target.result;
-
-            const stores = [
-                "estado",
-                "predicciones",
-                "evaluaciones",
-                "aprendizaje",
-                "diagnosticos"
-            ];
-
-            stores.forEach(nombre => {
-
-                if (!db.objectStoreNames.contains(nombre)) {
-
-                    db.createObjectStore(nombre, {
-                        keyPath: "id",
-                        autoIncrement: true
-                    });
-
-                }
-
-            });
-
-        };
-
-        request.onsuccess = function(e) {
-
-            RD84_DB = e.target.result;
-
-            resolve(RD84_DB);
-
-        };
-
-        request.onerror = function() {
-
-            reject(request.error);
-
-        };
-
-    });
-
-}
-
-//////////////////////////////////////////////////////
-// GUARDAR EN MEMORIA DEL ROBOT
-//////////////////////////////////////////////////////
-
-function RD84_guardar(store, registro) {
-
-    return new Promise((resolve, reject) => {
-
-        if (!RD84_DB) {
-            reject("Base del robot no abierta");
-            return;
-        }
-
-        const tx = RD84_DB.transaction(
-            store,
-            "readwrite"
-        );
-
-        const request = tx.objectStore(store).add({
-            ...registro,
-            fechaRegistro: new Date().toISOString()
+      q.onupgradeneeded=()=>{
+        const d=q.result;
+        ["estado","predicciones","evaluaciones","aprendizaje","diagnosticos"].forEach(n=>{
+          if(!d.objectStoreNames.contains(n))
+            d.createObjectStore(n,{keyPath:"id",autoIncrement:true});
         });
+      };
 
-        request.onsuccess = () => resolve(request.result);
+      q.onsuccess=()=>{
+        db=q.result;
+        resolve(db);
+      };
 
-        request.onerror = () => reject(request.error);
-
+      q.onerror=()=>reject(q.error || new Error("No se pudo abrir la memoria del Robot"));
     });
+  }
 
-}
+  function guardar(store,obj){
+    return new Promise((resolve,reject)=>{
+      if(!db){
+        reject(new Error("Memoria del Robot no abierta"));
+        return;
+      }
 
-//////////////////////////////////////////////////////
-// LEER MEMORIA DEL ROBOT
-//////////////////////////////////////////////////////
+      const tx=db.transaction(store,"readwrite");
+      const q=tx.objectStore(store).add({
+        ...obj,
+        fechaRegistro:new Date().toISOString()
+      });
 
-function RD84_leer(store) {
-
-    return new Promise((resolve, reject) => {
-
-        const tx = RD84_DB.transaction(
-            store,
-            "readonly"
-        );
-
-        const request = tx.objectStore(store).getAll();
-
-        request.onsuccess = () => resolve(request.result);
-
-        request.onerror = () => reject(request.error);
-
+      q.onsuccess=()=>resolve(q.result);
+      q.onerror=()=>reject(q.error);
     });
+  }
 
-}
+  function leer(store){
+    return new Promise((resolve,reject)=>{
+      if(!db){
+        reject(new Error("Memoria del Robot no abierta"));
+        return;
+      }
 
-//////////////////////////////////////////////////////
-// NORMALIZAR NÚMEROS
-//////////////////////////////////////////////////////
+      const q=db.transaction(store,"readonly").objectStore(store).getAll();
+      q.onsuccess=()=>resolve(q.result||[]);
+      q.onerror=()=>reject(q.error);
+    });
+  }
 
-function RD84_numero4(valor) {
-
-    const n = String(valor ?? "").replace(/\D/g, "");
-
-    if (!n) return "";
-
-    return n.slice(-4).padStart(4, "0");
-
-}
-
-function RD84_ambos(valor) {
-
-    const n = RD84_numero4(valor);
-
-    return n ? n.slice(-2) : "";
-
-}
-
-//////////////////////////////////////////////////////
-// NORMALIZAR TEXTO
-//////////////////////////////////////////////////////
-
-function RD84_normalizar(texto) {
-
-    return String(texto || "")
-        .trim()
-        .toUpperCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
-
-}
-
-//////////////////////////////////////////////////////
-// SIGUIENTE TURNO
-//////////////////////////////////////////////////////
-
-function RD84_siguienteTurno(turno) {
-
-    const mapa = {
-
-        "PREVIA": "PRIMERA",
-        "PRIMERA": "MATUTINA",
-        "MATUTINA": "VESPERTINA",
-        "VESPERTINA": "NOCTURNA",
-        "NOCTURNA": "PREVIA"
-
-    };
-
-    return mapa[RD84_normalizar(turno)] || null;
-
-}
-
-//////////////////////////////////////////////////////
-// LEER HISTORIAL REAL DEL INDEX 84
-//////////////////////////////////////////////////////
-
-async function RD84_leerHistorialApp() {
-
-    if (
-        typeof abrirBaseV48 !== "function" ||
-        typeof leerV48 !== "function" ||
-        typeof STORES_V48 === "undefined"
-    ) {
-
-        throw new Error(
-            "No se encontró la conexión V48 del Index 84"
-        );
-
+  async function leerHistorico(){
+    if(typeof abrirBaseV48!=="function" ||
+       typeof leerV48!=="function" ||
+       typeof STORES_V48==="undefined"){
+      throw new Error("No está disponible la base histórica V48. No se modificó ninguna base.");
     }
 
     await abrirBaseV48();
-
-    const datos = await leerV48(
-        STORES_V48.historico
-    );
-
-    return (datos || []).map(d => ({
-
-        fecha: String(d.fecha || "").slice(0, 10),
-
-        turno: RD84_normalizar(d.turno),
-
-        provincia: RD84_normalizar(d.provincia),
-
-        numero: RD84_numero4(d.numero)
-
-    })).filter(d =>
-
-        d.fecha &&
-        RD84_TURNOS.includes(d.turno) &&
-        RD84_PROVINCIAS.includes(d.provincia) &&
-        d.numero.length === 4
-
-    );
-
-}
-
-//////////////////////////////////////////////////////
-// INICIAR ROBOT
-//////////////////////////////////////////////////////
-
-async function RD84_iniciar() {
-
-    try {
-
-        await RD84_abrirBase();
-
-        RD84_HISTORIAL =
-            await RD84_leerHistorialApp();
-
-        RD84_MEMORIA = {
-
-            totalRegistros: RD84_HISTORIAL.length,
-
-            provincias: RD84_PROVINCIAS.length,
-
-            turnos: RD84_TURNOS.length,
-
-            ultimaActualizacion:
-                new Date().toISOString()
-
-        };
-
-        await RD84_guardar("estado", {
-
-            tipo: "INICIO_ROBOT",
-
-            registros: RD84_HISTORIAL.length,
-
-            memoria: RD84_MEMORIA
-
-        });
-
-        console.log(
-            "🤖 ROBOT DIRECTOR INICIADO",
-            RD84_MEMORIA
-        );
-
-        return RD84_MEMORIA;
-
-    } catch(error) {
-
-        console.error(
-            "ERROR ROBOT DIRECTOR:",
-            error
-        );
-
-        throw error;
-
-    }
-
-}
-
-//////////////////////////////////////////////////////
-// FIN BLOQUE 1
-//////////////////////////////////////////////////////    
-/* =========================================================
-   EMI TESLA PRO - ROBOT DIRECTOR
-   BLOQUE 2: ANALISIS HISTORICO Y SUCESIONES
-   ========================================================= */
-
-const RD84_ORDEN_TURNOS = {
-    PREVIA: 0,
-    PRIMERA: 1,
-    MATUTINA: 2,
-    VESPERTINA: 3,
-    NOCTURNA: 4
-};
-
-function RD84_fechaValor(fecha) {
-    if (!fecha) return 0;
-
-    const f = String(fecha).trim();
-    const partes = f.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-
-    if (partes) {
-        return new Date(
-            Number(partes[3]),
-            Number(partes[2]) - 1,
-            Number(partes[1])
-        ).getTime();
-    }
-
-    const valor = new Date(f).getTime();
-    return Number.isFinite(valor) ? valor : 0;
-}
-
-function RD84_ordenarHistorico(datos) {
-    return [...datos].sort((a, b) => {
-        const fechaA = RD84_fechaValor(a.fecha);
-        const fechaB = RD84_fechaValor(b.fecha);
-
-        if (fechaA !== fechaB) return fechaA - fechaB;
-
-        const turnoA = RD84_ORDEN_TURNOS[a.turno] ?? 99;
-        const turnoB = RD84_ORDEN_TURNOS[b.turno] ?? 99;
-
-        return turnoA - turnoB;
-    });
-}
-
-function RD84_claveGrupo(provincia, turno) {
-    return String(provincia || "SIN_PROVINCIA")
-        .toUpperCase() + "|" +
-        String(turno || "SIN_TURNO").toUpperCase();
-}
-
-function RD84_contar(map, clave, cantidad = 1) {
-    map[clave] = (map[clave] || 0) + cantidad;
-}
-
-function RD84_porcentaje(parte, total) {
-    if (!total) return 0;
-    return Number((parte / total * 100).toFixed(2));
-}
-
-function RD84_analizarDigitos(numero) {
-    const n = RD84_numero4(numero);
-    const digitos = n.split("");
-
-    return {
-        numero: n,
-        miles: digitos[0],
-        centenas: digitos[1],
-        decenas: digitos[2],
-        unidades: digitos[3],
-        ambosInicial: n.slice(0, 2),
-        ambosFinal: n.slice(-2),
-        ternoInicial: n.slice(0, 3),
-        ternoFinal: n.slice(-3),
-        invertido: n.split("").reverse().join("")
-    };
-}
-
-/* ANALISIS POR PROVINCIA Y TURNO */
-
-function RD84_analizarGrupos(historial) {
-    const grupos = {};
-
-    historial.forEach(registro => {
-        const provincia = String(registro.provincia || "")
-            .toUpperCase();
-
-        const turno = String(registro.turno || "")
-            .toUpperCase();
-
-        const numero = RD84_numero4(registro.numero);
-
-        if (!numero || numero.length !== 4) return;
-
-        const clave = RD84_claveGrupo(provincia, turno);
-
-        if (!grupos[clave]) {
-            grupos[clave] = {
-                provincia,
-                turno,
-                cantidad: 0,
-                numeros: {},
-                ambosIniciales: {},
-                ambosFinales: {},
-                ternosIniciales: {},
-                ternosFinales: {},
-                miles: {},
-                centenas: {},
-                decenas: {},
-                unidades: {},
-                ultimos: []
-            };
-        }
-
-        const g = grupos[clave];
-        const d = RD84_analizarDigitos(numero);
-
-        g.cantidad++;
-
-        RD84_contar(g.numeros, d.numero);
-        RD84_contar(g.ambosIniciales, d.ambosInicial);
-        RD84_contar(g.ambosFinales, d.ambosFinal);
-        RD84_contar(g.ternosIniciales, d.ternoInicial);
-        RD84_contar(g.ternosFinales, d.ternoFinal);
-
-        RD84_contar(g.miles, d.miles);
-        RD84_contar(g.centenas, d.centenas);
-        RD84_contar(g.decenas, d.decenas);
-        RD84_contar(g.unidades, d.unidades);
-
-        g.ultimos.push({
-            fecha: registro.fecha,
-            numero: d.numero
-        });
-    });
-
-    Object.values(grupos).forEach(g => {
-        g.ultimos = g.ultimos.slice(-30);
-    });
-
-    return grupos;
-}
-
-/* SUCESIONES ENTRE TURNOS CONSECUTIVOS */
-
-function RD84_analizarSucesiones(historial) {
-    const sucesiones = {};
-    const resumen = {};
-
-    const porProvincia = {};
-
-    historial.forEach(r => {
-        const provincia = String(r.provincia || "")
-            .toUpperCase();
-
-        if (!porProvincia[provincia]) {
-            porProvincia[provincia] = [];
-        }
-
-        porProvincia[provincia].push(r);
-    });
-
-    Object.keys(porProvincia).forEach(provincia => {
-        const lista = RD84_ordenarHistorico(
-            porProvincia[provincia]
-        );
-
-        for (let i = 0; i < lista.length - 1; i++) {
-            const anterior = lista[i];
-            const siguiente = lista[i + 1];
-
-            const turnoAnterior =
-                RD84_ORDEN_TURNOS[String(anterior.turno).toUpperCase()];
-
-            const turnoSiguiente =
-                RD84_ORDEN_TURNOS[String(siguiente.turno).toUpperCase()];
-
-            if (turnoAnterior === undefined ||
-                turnoSiguiente === undefined) continue;
-
-            const fechaA = RD84_fechaValor(anterior.fecha);
-            const fechaB = RD84_fechaValor(siguiente.fecha);
-
-            const mismoDia = fechaA === fechaB;
-            const diaSiguiente =
-                fechaB > fechaA &&
-                fechaB - fechaA <= 36 * 60 * 60 * 1000;
-
-            const turnoContinuo =
-                (mismoDia && turnoSiguiente === turnoAnterior + 1) ||
-                (diaSiguiente &&
-                 turnoAnterior === 4 &&
-                 turnoSiguiente === 0);
-
-            if (!turnoContinuo) continue;
-
-            const numeroA = RD84_numero4(anterior.numero);
-            const numeroB = RD84_numero4(siguiente.numero);
-
-            if (numeroA.length !== 4 || numeroB.length !== 4) {
-                continue;
-            }
-
-            const ambosOrigen = numeroA.slice(-2);
-            const ambosDestino = numeroB.slice(-2);
-            const clave = provincia + "|" + ambosOrigen;
-
-            if (!sucesiones[clave]) {
-                sucesiones[clave] = {
-                    provincia,
-                    ambosOrigen,
-                    cantidad: 0,
-                    destinos: {},
-                    ejemplos: []
-                };
-            }
-
-            const s = sucesiones[clave];
-
-            s.cantidad++;
-            RD84_contar(s.destinos, ambosDestino);
-
-            if (s.ejemplos.length < 20) {
-                s.ejemplos.push({
-                    fechaOrigen: anterior.fecha,
-                    turnoOrigen: anterior.turno,
-                    numeroOrigen: numeroA,
-                    fechaDestino: siguiente.fecha,
-                    turnoDestino: siguiente.turno,
-                    numeroDestino: numeroB,
-                    ambosDestino
-                });
-            }
-        }
-    });
-
-    Object.keys(sucesiones).forEach(clave => {
-        const s = sucesiones[clave];
-
-        const ranking = Object.entries(s.destinos)
-            .map(([numero, cantidad]) => ({
-                numero,
-                cantidad,
-                porcentaje: RD84_porcentaje(
-                    cantidad,
-                    s.cantidad
-                )
-            }))
-            .sort((a, b) => b.cantidad - a.cantidad);
-
-        resumen[clave] = {
-            provincia: s.provincia,
-            ambosOrigen: s.ambosOrigen,
-            cantidad: s.cantidad,
-            destinos: ranking,
-            ejemplos: s.ejemplos
-        };
-    });
-
-    return resumen;
-}
-
-/* FRECUENCIAS GENERALES */
-
-function RD84_rankingFrecuencias(grupos) {
-    const resultado = {};
-
-    Object.keys(grupos).forEach(clave => {
-        const g = grupos[clave];
-
-        function ranking(objeto) {
-            return Object.entries(objeto)
-                .map(([numero, cantidad]) => ({
-                    numero,
-                    cantidad,
-                    porcentaje: RD84_porcentaje(
-                        cantidad,
-                        g.cantidad
-                    )
-                }))
-                .sort((a, b) => b.cantidad - a.cantidad);
-        }
-
-        resultado[clave] = {
-            provincia: g.provincia,
-            turno: g.turno,
-            cantidad: g.cantidad,
-
-            numeros: ranking(g.numeros),
-            ambosIniciales: ranking(g.ambosIniciales),
-            ambosFinales: ranking(g.ambosFinales),
-            ternosIniciales: ranking(g.ternosIniciales),
-            ternosFinales: ranking(g.ternosFinales),
-
-            miles: ranking(g.miles),
-            centenas: ranking(g.centenas),
-            decenas: ranking(g.decenas),
-            unidades: ranking(g.unidades),
-
-            ultimos: g.ultimos
-        };
-    });
-
-    return resultado;
-}
-
-/* MOTOR PRINCIPAL DE ANALISIS */
-
-async function RD84_ejecutarAnalisis() {
-    try {
-        const historial = await RD84_leerHistorialApp();
-
-        if (!Array.isArray(historial) || historial.length === 0) {
-            return {
-                ok: false,
-                mensaje: "No se encontraron registros históricos."
-            };
-        }
-
-        const ordenado = RD84_ordenarHistorico(historial);
-
-        const grupos = RD84_analizarGrupos(ordenado);
-
-        const sucesiones =
-            RD84_analizarSucesiones(ordenado);
-
-        const frecuencias =
-            RD84_rankingFrecuencias(grupos);
-
-        const analisis = {
-            fechaAnalisis: new Date().toISOString(),
-            totalRegistros: ordenado.length,
-            totalGrupos: Object.keys(grupos).length,
-            totalSucesiones: Object.keys(sucesiones).length,
-            grupos,
-            sucesiones,
-            frecuencias
-        };
-
-        await RD84_guardar("diagnosticos", {
-            tipo: "ANALISIS_HISTORICO",
-            datos: analisis
-        });
-
-        return {
-            ok: true,
-            mensaje: "Análisis histórico completado.",
-            totalRegistros: ordenado.length,
-            totalGrupos: Object.keys(grupos).length,
-            totalSucesiones: Object.keys(sucesiones).length,
-            analisis
-        };
-
-    } catch (error) {
-        console.error("RD84 ERROR ANALISIS:", error);
-
-        return {
-            ok: false,
-            mensaje: error.message || "Error en el análisis."
-        };
-    }
-}
-
-/* CONSULTA DE UNA SUCESION */
-
-function RD84_buscarSucesion(analisis, provincia, ambos) {
-    if (!analisis || !analisis.sucesiones) return null;
-
-    const clave =
-        String(provincia).toUpperCase() + "|" +
-        String(ambos).padStart(2, "0");
-
-    return analisis.sucesiones[clave] || null;
-}
-
-/* FIN BLOQUE 2 */
-
-/* =========================================================
-   BLOQUE 3 CORREGIDO — GENERADOR GLOBAL
-   ========================================================= */
-function RD84_topDigitos(objeto, limite = 5) {
-    return Object.entries(objeto || {})
-        .map(([digito, cantidad]) => ({ digito, cantidad }))
-        .sort((a, b) => b.cantidad - a.cantidad)
-        .slice(0, limite)
-        .map(x => x.digito);
-}
-
-function RD84_fechaISOlocal(fecha = new Date()) {
-    const y = fecha.getFullYear();
-    const m = String(fecha.getMonth() + 1).padStart(2, "0");
-    const d = String(fecha.getDate()).padStart(2, "0");
-    return `${y}-${m}-${d}`;
-}
-
-function RD84_sumarDia(fechaISO, dias = 1) {
-    const p = String(fechaISO).slice(0, 10).split("-").map(Number);
-    const f = new Date(p[0], p[1] - 1, p[2]);
-    f.setDate(f.getDate() + dias);
-    return RD84_fechaISOlocal(f);
-}
-
-function RD84_fechaObjetivoSiguiente(fechaBase, turnoBase) {
-    return RD84_normalizar(turnoBase) === "NOCTURNA"
-        ? RD84_sumarDia(fechaBase, 1)
-        : String(fechaBase).slice(0, 10);
-}
-
-function RD84_grupoGlobal(historial, turno) {
-    const lista = historial.filter(r =>
-        RD84_normalizar(r.turno) === RD84_normalizar(turno)
-    );
-    const g = {
-        cantidad: lista.length, numeros: {}, ambosFinales: {},
-        ternosFinales: {}, miles: {}, centenas: {}, decenas: {}, unidades: {}
-    };
-    lista.forEach(r => {
-        const n = RD84_numero4(r.numero);
-        if (n.length !== 4) return;
-        RD84_contar(g.numeros, n);
-        RD84_contar(g.ambosFinales, n.slice(-2));
-        RD84_contar(g.ternosFinales, n.slice(-3));
-        RD84_contar(g.miles, n[0]);
-        RD84_contar(g.centenas, n[1]);
-        RD84_contar(g.decenas, n[2]);
-        RD84_contar(g.unidades, n[3]);
-    });
-    return g;
-}
-
-function RD84_puntuarCuaternoGlobal(numero, grupo) {
-    const n = RD84_numero4(numero);
-    if (n.length !== 4 || !grupo.cantidad) return 0;
-    const pos = [grupo.miles, grupo.centenas, grupo.decenas, grupo.unidades];
-    let score = (grupo.numeros[n] || 0) * 4;
-    n.split("").forEach((d, i) => {
-        score += ((pos[i][d] || 0) / grupo.cantidad) * 10;
-    });
-    score += ((grupo.ambosFinales[n.slice(-2)] || 0) / grupo.cantidad) * 5;
-    return Number(score.toFixed(5));
-}
-
-function RD84_crearCandidatosGlobal(grupo) {
-    const set = new Set(Object.keys(grupo.numeros || {}));
-    const listas = [
-        RD84_topDigitos(grupo.miles, 4),
-        RD84_topDigitos(grupo.centenas, 4),
-        RD84_topDigitos(grupo.decenas, 4),
-        RD84_topDigitos(grupo.unidades, 4)
-    ];
-    if (listas.every(x => x.length)) {
-        for (const a of listas[0]) for (const b of listas[1])
-        for (const c of listas[2]) for (const d of listas[3]) set.add(a+b+c+d);
-    }
-    return [...set].filter(n => /^\d{4}$/.test(n));
-}
-
-function RD84_buscarTernoGlobal(historial, turnoDestino, fechaObjetivo) {
-    const destino = RD84_normalizar(turnoDestino);
-    const fechaMeta = String(fechaObjetivo || "").slice(0,10);
-    const porProvincia = {};
-    historial.forEach(r => {
-        const p = RD84_normalizar(r.provincia);
-        (porProvincia[p] ||= []).push(r);
-    });
-    const conteo = {};
-    const disparadores = [];
-    for (const provincia of Object.keys(porProvincia)) {
-        const lista = RD84_ordenarHistorico(porProvincia[provincia]);
-        for (let i = 0; i < lista.length - 1; i++) {
-            const a = lista[i], b = lista[i + 1];
-            if (RD84_siguienteTurno(a.turno) !== destino) continue;
-            const fa = RD84_fechaValor(a.fecha), fb = RD84_fechaValor(b.fecha);
-            const mismaFecha = fa === fb;
-            const diaPosterior = fb > fa && fb - fa <= 36 * 60 * 60 * 1000;
-            if (!(mismaFecha || diaPosterior) || String(b.fecha).slice(0,10) >= fechaMeta) continue;
-            const origen = RD84_numero4(a.numero).slice(-3);
-            const real = RD84_numero4(b.numero).slice(-3);
-            if (origen.length !== 3 || real.length !== 3) continue;
-            (conteo[origen] ||= {});
-            RD84_contar(conteo[origen], real);
-        }
-        const posibles = lista.filter(r =>
-            RD84_siguienteTurno(r.turno) === destino &&
-            String(r.fecha).slice(0,10) <= fechaMeta
-        );
-        if (posibles.length) {
-            const ultimo = posibles[posibles.length - 1];
-            const origen = RD84_numero4(ultimo.numero).slice(-3);
-            if (origen.length === 3) disparadores.push(origen);
-        }
-    }
-    const candidatos = {};
-    disparadores.forEach(origen => {
-        Object.entries(conteo[origen] || {}).forEach(([terno, cantidad]) => {
-            candidatos[terno] = (candidatos[terno] || 0) + cantidad;
-        });
-    });
-    const ranking = Object.entries(candidatos)
-        .map(([numero, cantidad]) => ({ numero, cantidad }))
-        .sort((a,b) => b.cantidad - a.cantidad);
-    const elegido = ranking.find(x => x.cantidad >= 2);
-    if (elegido) return {
-        tipo: "TERNO", numero: elegido.numero, respaldoHistorico: elegido.cantidad,
-        motivo: "Sucesión de ternos observada entre turnos consecutivos; ranking, no probabilidad."
-    };
-    const ambos = {};
-    ranking.forEach(x => RD84_contar(ambos, x.numero.slice(-2), x.cantidad));
-    const mejorAmbos = Object.entries(ambos).sort((a,b) => b[1]-a[1])[0];
-    return {
-        tipo: "AMBOS", numero: mejorAmbos ? mejorAmbos[0] : null,
-        respaldoHistorico: mejorAmbos ? mejorAmbos[1] : 0,
-        motivo: "No se encontró respaldo repetido para un terno; ambos alternativo si hay sucesiones disponibles."
-    };
-}
-
-async function RD84_generarPrediccionGlobal(turno, fechaObjetivo = RD84_fechaISOlocal()) {
-    try {
-        turno = RD84_normalizar(turno);
-        if (!RD84_TURNOS.includes(turno)) throw new Error("Turno no válido.");
-        await RD84_abrirBase();
-        const historial = await RD84_leerHistorialApp();
-        const entrenamiento = historial.filter(r => r.fecha < String(fechaObjetivo).slice(0,10));
-        const grupo = RD84_grupoGlobal(entrenamiento, turno);
-        if (grupo.cantidad < 10) throw new Error(`Histórico insuficiente para ${turno}: ${grupo.cantidad} registros previos (se requieren al menos 10).`);
-        const ranking = RD84_crearCandidatosGlobal(grupo)
-            .map(numero => ({ numero, puntos: RD84_puntuarCuaternoGlobal(numero, grupo) }))
-            .sort((a,b) => b.puntos - a.puntos);
-        if (!ranking.length) throw new Error("No se pudieron formar candidatos de cuaterno.");
-        const alternativa = RD84_buscarTernoGlobal(historial, turno, fechaObjetivo);
-        const prediccion = {
-            fechaCreacion: new Date().toISOString(), fechaObjetivo: String(fechaObjetivo).slice(0,10),
-            provincia: "GLOBAL", turno, tipoPrediccion: "GLOBAL",
-            cuaterno: ranking[0].numero, puntajeInterno: ranking[0].puntos,
-            alternativa, candidatosEvaluados: ranking.length,
-            registrosAnalizados: grupo.cantidad,
-            segundoCuaterno: null, estado: "PENDIENTE",
-            aclaracion: "El puntaje ordena candidatos; no es porcentaje ni probabilidad. No se habilita segundo cuaterno sin backtesting validado."
-        };
-        const existentes = await RD84_leer("predicciones");
-        const duplicada = existentes.find(p => p.tipoPrediccion === "GLOBAL" && p.turno === turno && p.fechaObjetivo === prediccion.fechaObjetivo);
-        if (duplicada) return { ok: true, duplicada: true, prediccion: duplicada, mensaje: "Ya existía una predicción para ese turno y fecha." };
-        await RD84_guardar("predicciones", prediccion);
-        return { ok: true, prediccion, mensaje: "Predicción global guardada." };
-    } catch (error) {
-        console.error("RD84 GENERADOR GLOBAL:", error);
-        return { ok: false, mensaje: error.message || String(error) };
-    }
-        }
-    
-/* =========================================================
-   BLOQUE 4 CORREGIDO — AUDITORÍA GLOBAL Y APRENDIZAJE
-   ========================================================= */
-async function RD84_leerPredicciones() {
-    await RD84_abrirBase();
-    return await RD84_leer("predicciones");
-}
-
-function RD84_compararPrediccionGlobal(prediccion, resultados) {
-    const validos = (resultados || []).map(r => ({
-        provincia: r.provincia,
-        numero: RD84_numero4(r.numero)
-    })).filter(r => r.numero.length === 4);
-
-    const cuaterno = RD84_numero4(prediccion.cuaterno);
-    const invertido = cuaterno.split("").reverse().join("");
-    const alt = prediccion.alternativa || {};
-    const terno = alt.tipo === "TERNO" ? String(alt.numero || "") : "";
-    const ambos = alt.numero ? String(alt.numero).slice(-2) : "";
-
-    const exacto = validos.find(r => r.numero === cuaterno);
-    const reverso = validos.find(r => r.numero === invertido);
-    const aciertoTerno = terno ? validos.find(r => r.numero.slice(-3) === terno) : null;
-    const aciertoAmbos = ambos ? validos.find(r => r.numero.slice(-2) === ambos) : null;
-
-    let estado = "FALLO", hallazgo = null;
-    if (exacto) { estado = "CUATERNO_DIRECTO"; hallazgo = exacto; }
-    else if (reverso) { estado = "CUATERNO_INVERTIDO"; hallazgo = reverso; }
-    else if (aciertoTerno) { estado = "TERNO"; hallazgo = aciertoTerno; }
-    else if (aciertoAmbos) { estado = "AMBOS"; hallazgo = aciertoAmbos; }
-
-    return {
-        estado, acierto: estado !== "FALLO", hallazgo,
-        cuaternoPredicho: cuaterno, invertido,
-        ternoPredicho: terno || null, ambosPredicho: ambos || null,
-        cantidadResultadosComparados: validos.length,
-        resultadosComparados: validos
-    };
-}
-
-async function RD84_auditarPredicciones(fechaResultado, turnoResultado) {
-    try {
-        await RD84_abrirBase();
-        const fecha = String(fechaResultado || "").slice(0,10);
-        const turno = RD84_normalizar(turnoResultado);
-
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || !RD84_TURNOS.includes(turno)) {
-            return { ok: false, mensaje: "Indicá una fecha y un turno válidos." };
-        }
-
-        const historial = await RD84_leerHistorialApp();
-        const resultados = historial.filter(r => r.fecha === fecha && r.turno === turno);
-        if (!resultados.length) {
-            return { ok: false, mensaje: `No hay resultados guardados para ${turno} del ${fecha}.` };
-        }
-
-        const predicciones = await RD84_leerPredicciones();
-        const pendientes = predicciones.filter(p =>
-            p.tipoPrediccion === "GLOBAL" &&
-            p.turno === turno &&
-            p.fechaObjetivo === fecha
-        );
-
-        if (!pendientes.length) {
-            return { ok: false, mensaje: "No hay predicción global guardada para esa fecha y turno." };
-        }
-
-        const evaluaciones = await RD84_leer("evaluaciones");
-        let auditadas = 0, repetidas = 0;
-
-        for (const p of pendientes) {
-            // La clave es propia; no dependemos de que IndexedDB guarde un campo id.
-            const clavePrediccion = [
-                p.fechaCreacion, p.fechaObjetivo, p.turno, p.cuaterno
-            ].join("|");
-
-            const ya = evaluaciones.some(e =>
-                e.clavePrediccion === clavePrediccion &&
-                e.fechaResultado === fecha &&
-                e.turno === turno
-            );
-
-            if (ya) { repetidas++; continue; }
-
-            const comparacion = RD84_compararPrediccionGlobal(p, resultados);
-
-            await RD84_guardar("evaluaciones", {
-                tipo: "AUDITORIA_GLOBAL",
-                clavePrediccion,
-                fechaCreacion: p.fechaCreacion,
-                fechaResultado: fecha,
-                turno,
-                provincia: "GLOBAL",
-                cuaternoPredicho: p.cuaterno,
-                estado: comparacion.estado,
-                comparacion,
-                resultadosIncluidos: resultados.length
-            });
-
-            auditadas++;
-        }
-
-        const aprendizaje = await RD84_actualizarAprendizaje();
-
-        return {
-            ok: true, fecha, turno,
-            resultadosComparados: resultados.length,
-            auditadas, repetidas, aprendizaje
-        };
-
-    } catch (e) {
-        console.error("RD84 AUDITORIA GLOBAL:", e);
-        return { ok: false, mensaje: e.message || String(e) };
-    }
-}
-
-async function RD84_resumenAuditoria() {
-    await RD84_abrirBase();
-
-    const evaluaciones = (await RD84_leer("evaluaciones"))
-        .filter(e => e.tipo === "AUDITORIA_GLOBAL");
-
-    const resumen = {
-        total: evaluaciones.length,
-        cuaternoDirecto: 0,
-        cuaternoInvertido: 0,
-        ternos: 0,
-        ambos: 0,
-        fallos: 0
-    };
-
-    evaluaciones.forEach(e => {
-        if (e.estado === "CUATERNO_DIRECTO") resumen.cuaternoDirecto++;
-        else if (e.estado === "CUATERNO_INVERTIDO") resumen.cuaternoInvertido++;
-        else if (e.estado === "TERNO") resumen.ternos++;
-        else if (e.estado === "AMBOS") resumen.ambos++;
-        else if (e.estado === "FALLO") resumen.fallos++;
-    });
-
-    resumen.aciertos =
-        resumen.cuaternoDirecto +
-        resumen.cuaternoInvertido +
-        resumen.ternos +
-        resumen.ambos;
-
-    resumen.efectividadGlobal = resumen.total
-        ? RD84_porcentaje(resumen.aciertos, resumen.total)
-        : 0;
-
-    resumen.aclaracion =
-        "Efectividad histórica observada de evaluaciones auditadas; no predice sorteos futuros.";
-
-    return resumen;
-}
-
-async function RD84_actualizarAprendizaje() {
-    await RD84_abrirBase();
-
-    const evaluaciones = (await RD84_leer("evaluaciones"))
-        .filter(e => e.tipo === "AUDITORIA_GLOBAL");
-
-    const resumen = await RD84_resumenAuditoria();
-
-    const informe = {
-        tipo: "APRENDIZAJE_GLOBAL",
-        fechaActualizacion: new Date().toISOString(),
-        totalEvaluaciones: evaluaciones.length,
-        resultados: resumen,
-        porTurno: {}
-    };
-
-    evaluaciones.forEach(e => {
-        const t = e.turno || "SIN_TURNO";
-
-        informe.porTurno[t] ||= {
-            total: 0, directo: 0, invertido: 0,
-            terno: 0, ambos: 0, fallo: 0
-        };
-
-        const g = informe.porTurno[t];
-        g.total++;
-
-        if (e.estado === "CUATERNO_DIRECTO") g.directo++;
-        else if (e.estado === "CUATERNO_INVERTIDO") g.invertido++;
-        else if (e.estado === "TERNO") g.terno++;
-        else if (e.estado === "AMBOS") g.ambos++;
-        else g.fallo++;
-    });
-
-    await RD84_guardar("aprendizaje", informe);
-    return informe;
-}
-
-async function RD84_estadoRobot() {
-    await RD84_abrirBase();
-
-    const resumen = await RD84_resumenAuditoria();
-    const predicciones = await RD84_leerPredicciones();
-    const historial = await RD84_leerHistorialApp();
-
-    return {
-        conexion: "CONECTADO",
-        registrosHistoricos: historial.length,
-        totalPredicciones: predicciones.length,
-        auditoria: resumen
-    };
-    }
-/* =========================================================
-   BLOQUE 5 CORREGIDO — PANEL GLOBAL SIN PROVINCIAS
-   ========================================================= */
-(function RD84_CREAR_PANEL() {
-    if (typeof document === "undefined") return;
-
-    function crearPanel() {
-        if (document.getElementById("RD84_PANEL_DIRECTOR")) return;
-
-        const estilo = document.createElement("style");
-
-        estilo.textContent = `
-        #RD84_PANEL_DIRECTOR{
-            margin:20px auto;padding:18px;max-width:900px;
-            background:#111827;color:#f8fafc;
-            border:1px solid #334155;border-radius:14px;
-            font-family:Arial,sans-serif
-        }
-        #RD84_PANEL_DIRECTOR h2{
-            margin:0 0 8px;text-align:center
-        }
-        #RD84_PANEL_DIRECTOR .rd84-subtitulo{
-            text-align:center;color:#94a3b8;
-            font-size:13px;margin-bottom:12px
-        }
-        #RD84_PANEL_DIRECTOR button,
-        #RD84_PANEL_DIRECTOR select,
-        #RD84_PANEL_DIRECTOR input{
-            box-sizing:border-box;width:100%;padding:11px;
-            margin:6px 0;border-radius:8px;
-            border:1px solid #475569;
-            background:#1e293b;color:#f8fafc
-        }
-        #RD84_PANEL_DIRECTOR button{
-            background:#2563eb;font-weight:bold;cursor:pointer
-        }
-        #RD84_PANEL_DIRECTOR .rd84-verde{background:#047857}
-        #RD84_PANEL_DIRECTOR .rd84-secundario{background:#475569}
-        #RD84_PANEL_DIRECTOR .rd84-seccion{
-            border-top:1px solid #334155;
-            margin-top:16px;padding-top:12px
-        }
-        #RD84_PANEL_DIRECTOR .rd84-estado{
-            text-align:center;color:#facc15;margin:10px 0
-        }
-        #RD84_PANEL_DIRECTOR .rd84-salida{
-            background:#020617;padding:12px;border-radius:8px;
-            white-space:pre-wrap;overflow-wrap:anywhere;
-            font-size:13px;line-height:1.5
-        }
-        `;
-
-        document.head.appendChild(estilo);
-
-        const panel = document.createElement("section");
-        panel.id = "RD84_PANEL_DIRECTOR";
-
-        panel.innerHTML = `
-          <h2>🤖 ROBOT DIRECTOR IA</h2>
-
-          <div class="rd84-subtitulo">
-            EMI TESLA PRO — análisis global de las siete provincias
-          </div>
-
-          <div id="RD84_ESTADO_CONEXION" class="rd84-estado">
-            Robot sin conectar
-          </div>
-
-          <button id="RD84_CONECTAR" class="rd84-verde">
-            CONECTAR CON LA BASE HISTÓRICA
-          </button>
-
-          <div class="rd84-seccion">
-            <label>Turno que queremos predecir</label>
-
-            <select id="RD84_TURNO">
-              <option value="PREVIA">PREVIA</option>
-              <option value="PRIMERA">PRIMERA</option>
-              <option value="MATUTINA">MATUTINA</option>
-              <option value="VESPERTINA">VESPERTINA</option>
-              <option value="NOCTURNA">NOCTURNA</option>
-            </select>
-
-            <label>Fecha objetivo</label>
-            <input id="RD84_FECHA_OBJETIVO" type="date">
-
-            <button id="RD84_GENERAR">
-              GENERAR CUATERNO GLOBAL + TERNO / AMBOS
-            </button>
-          </div>
-
-          <div class="rd84-seccion">
-            <h3>📊 Auditoría de resultados</h3>
-
-            <label>Fecha del sorteo ya realizado</label>
-            <input id="RD84_FECHA_AUDITORIA" type="date">
-
-            <label>Turno realizado</label>
-
-            <select id="RD84_TURNO_AUDITORIA">
-              <option value="PREVIA">PREVIA</option>
-              <option value="PRIMERA">PRIMERA</option>
-              <option value="MATUTINA">MATUTINA</option>
-              <option value="VESPERTINA">VESPERTINA</option>
-              <option value="NOCTURNA">NOCTURNA</option>
-            </select>
-
-            <button id="RD84_AUDITAR" class="rd84-verde">
-              AUDITAR CONTRA LAS SIETE PROVINCIAS
-            </button>
-
-            <button id="RD84_ESTADISTICAS" class="rd84-secundario">
-              VER EFECTIVIDAD Y APRENDIZAJE
-            </button>
-
-            <button id="RD84_HISTORIAL" class="rd84-secundario">
-              VER PREDICCIONES GUARDADAS
-            </button>
-          </div>
-
-          <div class="rd84-seccion">
-            <h3>📋 Resultado del Robot</h3>
-            <div id="RD84_SALIDA" class="rd84-salida">
-              Esperando conexión...
-            </div>
-          </div>
-        `;
-
-        document.body.appendChild(panel);
-
-        const salida = panel.querySelector("#RD84_SALIDA");
-        const estado = panel.querySelector("#RD84_ESTADO_CONEXION");
-        const hoy = RD84_fechaISOlocal();
-
-        panel.querySelector("#RD84_FECHA_OBJETIVO").value = hoy;
-        panel.querySelector("#RD84_FECHA_AUDITORIA").value = hoy;
-
-        const mostrar = x => {
-            salida.textContent = typeof x === "string"
-                ? x
-                : JSON.stringify(x, null, 2);
-        };
-
-        async function ejecutar(btn, fn) {
-            btn.disabled = true;
-
-            try {
-                await fn();
-            } catch(e) {
-                console.error("RD84 PANEL", e);
-                mostrar("ERROR: " + (e.message || e));
-            } finally {
-                btn.disabled = false;
-            }
-        }
-
-        panel.querySelector("#RD84_CONECTAR").onclick = function() {
-            ejecutar(this, async () => {
-                const r = await RD84_iniciar();
-
-                estado.textContent =
-                    "Robot conectado — base histórica leída";
-
-                mostrar({
-                    conexion: "CONECTADO",
-                    registrosHistoricos: r.totalRegistros,
-                    provincias: r.provincias,
-                    turnos: r.turnos
-                });
-            });
-        };
-
-        panel.querySelector("#RD84_GENERAR").onclick = function() {
-            ejecutar(this, async () => {
-                const turno =
-                    panel.querySelector("#RD84_TURNO").value;
-
-                const fecha =
-                    panel.querySelector("#RD84_FECHA_OBJETIVO").value;
-
-                const r =
-                    await RD84_generarPrediccionGlobal(turno, fecha);
-
-                if (!r.ok) throw new Error(r.mensaje);
-
-                mostrar({
-                    mensaje: r.mensaje,
-                    fechaObjetivo: r.prediccion.fechaObjetivo,
-                    turno: r.prediccion.turno,
-                    cuaterno: r.prediccion.cuaterno,
-                    alternativa: r.prediccion.alternativa,
-                    registrosAnalizados: r.prediccion.registrosAnalizados,
-                    candidatosEvaluados: r.prediccion.candidatosEvaluados,
-                    aclaracion: r.prediccion.aclaracion
-                });
-            });
-        };
-
-        panel.querySelector("#RD84_AUDITAR").onclick = function() {
-            ejecutar(this, async () => {
-                const fecha =
-                    panel.querySelector("#RD84_FECHA_AUDITORIA").value;
-
-                const turno =
-                    panel.querySelector("#RD84_TURNO_AUDITORIA").value;
-
-                const r =
-                    await RD84_auditarPredicciones(fecha, turno);
-
-                if (!r.ok) throw new Error(r.mensaje);
-
-                mostrar(r);
-            });
-        };
-
-        panel.querySelector("#RD84_ESTADISTICAS").onclick = function() {
-            ejecutar(this, async () => {
-                mostrar(await RD84_estadoRobot());
-            });
-        };
-
-        panel.querySelector("#RD84_HISTORIAL").onclick = function() {
-            ejecutar(this, async () => {
-                const p = await RD84_leerPredicciones();
-
-                mostrar({
-                    totalPredicciones: p.length,
-                    predicciones: p.slice(-25).reverse()
-                });
-            });
-        };
-    }
-
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", crearPanel, { once: true });
-    } else {
-        crearPanel();
-    }
-})();
-
-//////////////////////////////////////////////////////
-// EMI TESLA PRO - ROBOT DIRECTOR IA
-// BLOQUE 6: APRENDIZAJE REAL DE TODA LA BASE HISTORICA
-// PEGAR DESPUES DEL BLOQUE 5
-//////////////////////////////////////////////////////
-
-// FECHAS: YYYY-MM-DD, DD/MM/YYYY o ISO
-function RD84_fechaValor(fecha) {
-    if (!fecha) return 0;
-
-    const f = String(fecha).trim();
-
-    let m = f.match(/^(\d{4})-(\d{2})-(\d{2})/);
-
-    if (m) {
-        return new Date(
-            Number(m[1]),
-            Number(m[2])-1,
-            Number(m[3])
-        ).getTime();
-    }
-
-    m = f.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-
-    if (m) {
-        return new Date(
-            Number(m[3]),
-            Number(m[2])-1,
-            Number(m[1])
-        ).getTime();
-    }
-
-    const d = new Date(f);
-
-    return Number.isFinite(d.getTime())
-        ? new Date(
-            d.getFullYear(),
-            d.getMonth(),
-            d.getDate()
-        ).getTime()
-        : 0;
-}
-
-// ORDEN CRONOLOGICO
-function RD84_ordenarHistorico(datos) {
-
-    return [...(datos || [])].sort((a,b) => {
-
-        const fa = RD84_fechaValor(a.fecha);
-        const fb = RD84_fechaValor(b.fecha);
-
-        if (fa !== fb) return fa-fb;
-
-        return (
-            (RD84_ORDEN_TURNOS[a.turno] ?? 99) -
-            (RD84_ORDEN_TURNOS[b.turno] ?? 99)
-        );
-    });
-}
-
-// APRENDER SUCESIONES POR PROVINCIA
-function RD84_analizarSucesiones(historial) {
-
-    const salida = {};
-    const porProvincia = {};
-
-    historial.forEach(r => {
-
-        const p = RD84_normalizar(r.provincia);
-
-        if (!porProvincia[p]) {
-            porProvincia[p] = [];
-        }
-
-        porProvincia[p].push(r);
-    });
-
-    Object.keys(porProvincia).forEach(provincia => {
-
-        const lista = RD84_ordenarHistorico(
-            porProvincia[provincia]
-        );
-
-        for (let i=0; i<lista.length-1; i++) {
-
-            const a = lista[i];
-            const b = lista[i+1];
-
-            const ia = RD84_ORDEN_TURNOS[a.turno];
-            const ib = RD84_ORDEN_TURNOS[b.turno];
-
-            if (ia === undefined || ib === undefined) {
-                continue;
-            }
-
-            const da = RD84_fechaValor(a.fecha);
-            const db = RD84_fechaValor(b.fecha);
-
-            const dias = Math.round(
-                (db-da)/86400000
-            );
-
-            const continuo =
-                (dias===0 && ib===ia+1) ||
-                (dias===1 && ia===4 && ib===0);
-
-            if (!continuo) continue;
-
-            const na = RD84_numero4(a.numero);
-            const nb = RD84_numero4(b.numero);
-
-            if (na.length!==4 || nb.length!==4) {
-                continue;
-            }
-
-            const ambos = na.slice(-2);
-            const destino = nb.slice(-2);
-
-            const clave = provincia + "|" + ambos;
-
-            if (!salida[clave]) {
-
-                salida[clave] = {
-                    provincia,
-                    ambosOrigen: ambos,
-                    cantidad: 0,
-                    destinosMap: {},
-                    cuaternosDestino: {},
-                    ternosDestino: {},
-                    ejemplos: []
-                };
-            }
-
-            const s = salida[clave];
-
-            s.cantidad++;
-
-            s.destinosMap[destino] =
-                (s.destinosMap[destino] || 0) + 1;
-
-            s.cuaternosDestino[nb] =
-                (s.cuaternosDestino[nb] || 0) + 1;
-
-            s.ternosDestino[nb.slice(-3)] =
-                (s.ternosDestino[nb.slice(-3)] || 0) + 1;
-
-            if (s.ejemplos.length < 12) {
-
-                s.ejemplos.push({
-                    fechaOrigen: a.fecha,
-                    turnoOrigen: a.turno,
-                    numeroOrigen: na,
-                    fechaDestino: b.fecha,
-                    turnoDestino: b.turno,
-                    numeroDestino: nb
-                });
-            }
-        }
-    });
-
-    Object.keys(salida).forEach(k => {
-
-        const s = salida[k];
-
-        s.destinos = Object.entries(s.destinosMap)
-            .map(([numero,cantidad]) => ({
-                numero,
-                cantidad,
-                porcentaje: RD84_porcentaje(
-                    cantidad,
-                    s.cantidad
-                )
-            }))
-            .sort((a,b) => b.cantidad-a.cantidad);
-
-        s.cuaternos = Object.entries(s.cuaternosDestino)
-            .map(([numero,cantidad]) => ({
-                numero,
-                cantidad
-            }))
-            .sort((a,b) => b.cantidad-a.cantidad)
-            .slice(0,10);
-
-        s.ternos = Object.entries(s.ternosDestino)
-            .map(([numero,cantidad]) => ({
-                numero,
-                cantidad
-            }))
-            .sort((a,b) => b.cantidad-a.cantidad)
-            .slice(0,10);
-
-        delete s.destinosMap;
-        delete s.cuaternosDestino;
-        delete s.ternosDestino;
-    });
-
-    return salida;
-}
-
-// ANALISIS COMPLETO DE LA BASE HISTORICA
-async function RD84_ejecutarAnalisis() {
-
-    try {
-
-        const historial = RD84_ordenarHistorico(
-            await RD84_leerHistorialApp()
-        );
-
-        if (!historial.length) {
-
-            return {
-                ok: false,
-                mensaje:
-                "La base V48 no tiene resultados válidos para aprender."
-            };
-        }
-
-        const grupos = RD84_analizarGrupos(historial);
-
-        const sucesiones =
-            RD84_analizarSucesiones(historial);
-
-        const frecuencias =
-            RD84_rankingFrecuencias(grupos);
-
-        const resumenProvincias = {};
-
-        RD84_PROVINCIAS.forEach(p => {
-
-            const registros = historial.filter(
-                r => r.provincia === p
-            );
-
-            resumenProvincias[p] = {
-
-                registros: registros.length,
-
-                primerRegistro:
-                    registros[0]?.fecha || null,
-
-                ultimoRegistro:
-                    registros[registros.length-1]?.fecha || null,
-
-                turnos: {}
-            };
-
-            RD84_TURNOS.forEach(t => {
-
-                resumenProvincias[p].turnos[t] =
-                    registros.filter(
-                        r => r.turno === t
-                    ).length;
-            });
-        });
-
-        const analisis = {
-
-            version: "RD84-HISTORICO-2",
-
-            fechaAnalisis:
-                new Date().toISOString(),
-
-            totalRegistros: historial.length,
-
-            totalGrupos:
-                Object.keys(grupos).length,
-
-            totalSucesiones:
-                Object.keys(sucesiones).length,
-
-            primerRegistro: historial[0].fecha,
-
-            ultimoRegistro:
-                historial[historial.length-1].fecha,
-
-            resumenProvincias,
-
-            grupos,
-
-            sucesiones,
-
-            frecuencias
-        };
-
-        RD84_HISTORIAL = historial;
-
-        RD84_MEMORIA = {
-
-            ...(RD84_MEMORIA || {}),
-
-            totalRegistros: historial.length,
-
-            totalGrupos:
-                Object.keys(grupos).length,
-
-            totalSucesiones:
-                Object.keys(sucesiones).length,
-
-            provinciasConDatos:
-                Object.keys(resumenProvincias)
-                    .filter(p =>
-                        resumenProvincias[p].registros > 0
-                    ).length,
-
-            primerRegistro: analisis.primerRegistro,
-
-            ultimoRegistro: analisis.ultimoRegistro,
-
-            ultimaActualizacion:
-                analisis.fechaAnalisis
-        };
-
-        await RD84_guardar("estado", {
-
-            tipo: "BASE_HISTORICA_APRENDIDA",
-
-            memoria: RD84_MEMORIA
-        });
-
-        await RD84_guardar("diagnosticos", {
-
-            tipo: "ANALISIS_HISTORICO_COMPLETO",
-
-            datos: analisis
-        });
-
-        return {
-
-            ok: true,
-
-            mensaje:
-                "Aprendizaje histórico completado desde la base V48.",
-
-            totalRegistros: historial.length,
-
-            totalGrupos: Object.keys(grupos).length,
-
-            totalSucesiones:
-                Object.keys(sucesiones).length,
-
-            resumenProvincias,
-
-            analisis
-        };
-
-    } catch(error) {
-
-        console.error(
-            "RD84 ANALISIS HISTORICO:",
-            error
-        );
-
-        return {
-            ok: false,
-            mensaje:
-                error.message ||
-                "No se pudo analizar la base histórica."
-        };
-    }
-}
-
-// CONECTAR Y APRENDER AUTOMATICAMENTE
-async function RD84_iniciar() {
-
-    try {
-
-        await RD84_abrirBase();
-
-        const resultado =
-            await RD84_ejecutarAnalisis();
-
-        if (!resultado.ok) {
-            throw new Error(resultado.mensaje);
-        }
-
-        RD84_MEMORIA = {
-
-            ...(RD84_MEMORIA || {}),
-
-            conectado: true,
-
-            totalRegistros:
-                resultado.totalRegistros,
-
-            totalGrupos:
-                resultado.totalGrupos,
-
-            totalSucesiones:
-                resultado.totalSucesiones,
-
-            provinciasConDatos:
-                Object.keys(
-                    resultado.analisis.resumenProvincias
-                ).filter(p =>
-                    resultado.analisis
-                        .resumenProvincias[p].registros > 0
-                ).length
-        };
-
-        console.log(
-            "ROBOT DIRECTOR: BASE HISTORICA APRENDIDA",
-            RD84_MEMORIA
-        );
-
-        return {
-
-            ok: true,
-
-            ...RD84_MEMORIA,
-
-            resumenProvincias:
-                resultado.resumenProvincias,
-
-            mensaje: resultado.mensaje
-        };
-
-    } catch(error) {
-
-        console.error("RD84 INICIO:", error);
-
-        throw error;
-    }
-}
-
-    
-//////////////////////////////////////////////////////
-// FIN BLOQUE 6
-//////////////////////////////////////////////////////
-
-    
-//////////////////////////////////////////////////////
-// CORRECCION DE DIAGNOSTICO HISTORICO
-// COMPATIBLE CON ROBOT DIRECTOR DEL INDEX 85
-//////////////////////////////////////////////////////
-
-async function ROBOT_mostrarResumenHistorico() {
-
-    try {
-
-        const datos = await ROBOT_leerBaseApp();
-
-        const historico = datos.historico || [];
-
-        const validos = historico
-            .map(ROBOT_validarRegistro)
-            .filter(r => r.valido);
-
-        const provincias = {};
-
-        ROBOT_PROVINCIAS.forEach(p => {
-            provincias[p] = 0;
-        });
-
-        validos.forEach(r => {
-            provincias[r.provincia]++;
-        });
-
-        const grupos = {};
-
-        validos.forEach(r => {
-
-            const clave = r.provincia;
-
-            if (!grupos[clave]) {
-                grupos[clave] = [];
-            }
-
-            grupos[clave].push(r);
-        });
-
-        let totalSucesiones = 0;
-
-        const orden = {
-            PREVIA: 0,
-            PRIMERA: 1,
-            MATUTINA: 2,
-            VESPERTINA: 3,
-            NOCTURNA: 4
-        };
-
-        Object.values(grupos).forEach(lista => {
-
-            lista.sort((a,b) => {
-
-                if (a.fecha !== b.fecha) {
-                    return a.fecha.localeCompare(b.fecha);
-                }
-
-                return orden[a.turno] - orden[b.turno];
-            });
-
-            for (let i=0; i<lista.length-1; i++) {
-
-                const a = lista[i];
-                const b = lista[i+1];
-
-                const diaA = new Date(a.fecha + "T12:00:00Z");
-                const diaB = new Date(b.fecha + "T12:00:00Z");
-
-                const diferencia = Math.round(
-                    (diaB-diaA)/86400000
-                );
-
-                const siguienteTurno =
-                    orden[b.turno] === orden[a.turno]+1;
-
-                const siguienteDia =
-                    a.turno === "NOCTURNA" &&
-                    b.turno === "PREVIA" &&
-                    diferencia === 1;
-
-                if (
-                    (diferencia === 0 && siguienteTurno) ||
-                    siguienteDia
-                ) {
-                    totalSucesiones++;
-                }
-            }
-        });
-
-        const provinciasConDatos =
-            Object.values(provincias)
-                .filter(n => n > 0).length;
-
-        const resumen = [
-
-            "🤖 ROBOT DIRECTOR - BASE HISTORICA",
-
-            "Registros encontrados: " + historico.length,
-
-            "Registros válidos: " + validos.length,
-
-            "Total de sucesiones: " + totalSucesiones,
-
-            "Provincias con datos: " + provinciasConDatos,
-
-            "",
-
-            "REGISTROS POR PROVINCIA:",
-
-            ...Object.entries(provincias).map(
-                ([p,n]) => p + ": " + n
-            ),
-
-            "",
-
-            "BASE HISTORICA LEIDA CORRECTAMENTE."
-
-        ].join("\n");
-
-        ROBOT_texto("ROBOT_resultado", resumen);
-
-        ROBOT_texto(
-            "ROBOT_estado",
-            "BASE HISTORICA LEIDA"
-        );
-
-        console.log(resumen);
-
-        return {
-            ok: true,
-            registrosHistoricos: historico.length,
-            registrosValidos: validos.length,
-            totalSucesiones,
-            provinciasConDatos,
-            provincias
-        };
-
-    } catch(error) {
-
-        console.error(
-            "ERROR ANALISIS HISTORICO:",
-            error
-        );
-
-        ROBOT_texto(
-            "ROBOT_resultado",
-            "ERROR: " + error.message
-        );
-
-        return {
-            ok: false,
-            error: error.message
-        };
-    }
-}
-
-// EJECUTAR DIAGNOSTICO
-setTimeout(() => {
-    ROBOT_mostrarResumenHistorico();
-}, 1500);
-
-//////////////////////////////////////////////////////
-// FIN CORRECCION
-//////////////////////////////////////////////////////
-
-//////////////////////////////////////////////////////////////
-// EMI TESLA PRO — ROBOT DIRECTOR
-// BLOQUE 7 — AUDITORIA COMPLETA E INFORME HISTORICO
-// COMPATIBLE CON INDEX 86 / RD84
-//////////////////////////////////////////////////////////////
-
-let RD84_ULTIMO_INFORME = null;
-
-async function RD84_auditarTodaLaApp() {
-
-    const salida = document.getElementById("RD84_SALIDA");
-
-    try {
-
-        if (salida) {
-            salida.textContent =
-                "AUDITANDO TODA LA BASE HISTORICA...\n" +
-                "Esperá mientras el Robot analiza los registros.";
-        }
-
-        await RD84_abrirBase();
-
-        const resultado = await RD84_ejecutarAnalisis();
-
-        if (!resultado || !resultado.ok) {
-            throw new Error(
-                resultado?.mensaje || "No se pudo analizar la base."
-            );
-        }
-
-        const sucesiones =
-            resultado.analisis?.sucesiones || {};
-
-        let totalEventosSucesion = 0;
-
-        Object.values(sucesiones).forEach(s => {
-            totalEventosSucesion += Number(s.cantidad || 0);
-        });
-
-        RD84_ULTIMO_INFORME = {
-            fecha: new Date().toLocaleString(),
-            registros: resultado.totalRegistros,
-            grupos: resultado.totalGrupos,
-            patronesSucesion: Object.keys(sucesiones).length,
-            eventosSucesion: totalEventosSucesion,
-            provincias: resultado.resumenProvincias || {},
-            analisis: resultado.analisis
-        };
-
-        const lineas = [
-            "🤖 AUDITORIA COMPLETA DEL ROBOT",
-            "--------------------------------",
-            "Estado: ANALISIS COMPLETADO",
-            "Registros históricos válidos: " +
-                RD84_ULTIMO_INFORME.registros,
-            "Grupos provincia/turno: " +
-                RD84_ULTIMO_INFORME.grupos,
-            "Patrones de sucesión: " +
-                RD84_ULTIMO_INFORME.patronesSucesion,
-            "Eventos de sucesión encontrados: " +
-                RD84_ULTIMO_INFORME.eventosSucesion,
-            "",
-            "REGISTROS POR PROVINCIA:"
-        ];
-
-        Object.entries(RD84_ULTIMO_INFORME.provincias)
-            .forEach(([provincia, datos]) => {
-
-                lineas.push(
-                    provincia + ": " + datos.registros
-                );
-
-                Object.entries(datos.turnos || {})
-                    .forEach(([turno, cantidad]) => {
-                        lineas.push(
-                            "  " + turno + ": " + cantidad
-                        );
-                    });
-            });
-
-        lineas.push(
-            "",
-            "La base histórica fue analizada.",
-            "No se borraron los registros originales."
-        );
-
-        if (salida) {
-            salida.textContent = lineas.join("\n");
-        }
-
-        console.log("AUDITORIA RD84:", RD84_ULTIMO_INFORME);
-
-        return RD84_ULTIMO_INFORME;
-
-    } catch (error) {
-
-        console.error("ERROR AUDITORIA RD84:", error);
-
-        if (salida) {
-            salida.textContent =
-                "ERROR EN LA AUDITORIA:\n" + error.message;
-        }
-
-        throw error;
-    }
-}
-
-async function RD84_mostrarInformeRobot() {
-
-    const salida = document.getElementById("RD84_SALIDA");
-
-    try {
-
-        if (!RD84_ULTIMO_INFORME) {
-            await RD84_auditarTodaLaApp();
-        }
-
-        const i = RD84_ULTIMO_INFORME;
-
-        const lineas = [
-            "📊 INFORME GENERAL DEL ROBOT DIRECTOR",
-            "=====================================",
-            "Fecha del análisis: " + i.fecha,
-            "",
-            "BASE HISTORICA",
-            "Registros válidos: " + i.registros,
-            "Grupos provincia/turno: " + i.grupos,
-            "Patrones de sucesión: " + i.patronesSucesion,
-            "Eventos de sucesión: " + i.eventosSucesion,
-            "",
-            "DETALLE POR PROVINCIA"
-        ];
-
-        Object.entries(i.provincias).forEach(
-            ([provincia, datos]) => {
-
-                lineas.push(
-                    "",
-                    provincia + " — " + datos.registros + " registros"
-                );
-
-                Object.entries(datos.turnos || {}).forEach(
-                    ([turno, cantidad]) => {
-
-                        lineas.push(
-                            turno + ": " + cantidad
-                        );
-                    }
-                );
-            }
-        );
-
-        lineas.push(
-            "",
-            "ESTADO: INFORME GENERADO",
-            "",
-            "Este informe describe los datos históricos.",
-            "No representa una garantía de aciertos futuros."
-        );
-
-        if (salida) {
-            salida.textContent = lineas.join("\n");
-        }
-
-        console.log("INFORME RD84:", i);
-
-        return i;
-
-    } catch (error) {
-
-        if (salida) {
-            salida.textContent =
-                "NO SE PUDO GENERAR EL INFORME:\n" +
-                error.message;
-        }
-
-        console.error(error);
-        throw error;
-    }
-}
-
-function RD84_instalarBotonesInforme() {
-
-    const panel = document.getElementById(
-        "RD84_PANEL_DIRECTOR"
-    );
-
-    if (!panel) return false;
-
-    if (document.getElementById("RD84_AUDITAR_TODO")) {
-        return true;
-    }
-
-    const seccion = document.createElement("div");
-
-    seccion.className = "rd84-seccion";
-
-    seccion.innerHTML = `
-        <h3>🧠 Control general del Robot</h3>
-
-        <button
-            id="RD84_AUDITAR_TODO"
-            class="rd84-verde">
-            AUDITAR TODA LA APP
-        </button>
-
-        <button
-            id="RD84_INFORME_ROBOT"
-            class="rd84-secundario">
-            INFORME DEL ROBOT
-        </button>
-    `;
-
-    const resultado = panel.querySelector(
-        "#RD84_SALIDA"
-    );
-
-    if (resultado && resultado.parentElement) {
-        resultado.parentElement.before(seccion);
-    } else {
-        panel.appendChild(seccion);
-    }
-
-    panel.querySelector(
-        "#RD84_AUDITAR_TODO"
-    ).onclick = async function() {
-
-        this.disabled = true;
-
-        try {
-            await RD84_auditarTodaLaApp();
-        } finally {
-            this.disabled = false;
-        }
-    };
-
-    panel.querySelector(
-        "#RD84_INFORME_ROBOT"
-    ).onclick = async function() {
-
-        this.disabled = true;
-
-        try {
-            await RD84_mostrarInformeRobot();
-        } finally {
-            this.disabled = false;
-        }
-    };
-
-    return true;
-}
-
-(function RD84_INICIAR_BOTONES_INFORME() {
-
-    function instalar() {
-
-        if (!RD84_instalarBotonesInforme()) {
-            setTimeout(instalar, 300);
-        }
-    }
-
-    if (document.readyState === "loading") {
-        document.addEventListener(
-            "DOMContentLoaded",
-            instalar,
-            { once: true }
-        );
-    } else {
-        instalar();
-    }
-
-})();
-
-//////////////////////////////////////////////////////////////
-// FIN BLOQUE 7
-//////////////////////////////////////////////////////////////
-
-
-//////////////////////////////////////////////////////////////
-// EMI TESLA PRO — ROBOT DIRECTOR
-// BLOQUE 8 — DIAGNOSTICO REAL DE SUCESIONES
-// INDEX 86 — SOLO LECTURA
-//////////////////////////////////////////////////////////////
-
-const RD84_DIAG_VERSION = "1.0";
-
-function RD84_DIAG_fecha(fecha) {
-    const f = String(fecha || "").trim();
-
-    let m = f.match(/^(\d{4})-(\d{2})-(\d{2})/);
-
-    if (m) {
-        return Date.UTC(+m[1], +m[2] - 1, +m[3]);
-    }
-
-    m = f.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-
-    if (m) {
-        return Date.UTC(+m[3], +m[2] - 1, +m[1]);
-    }
-
-    return 0;
-}
-
-function RD84_DIAG_contar(obj, clave) {
-    obj[clave] = (obj[clave] || 0) + 1;
-}
-
-function RD84_DIAG_ranking(obj, limite = 5) {
-    return Object.entries(obj)
-        .map(([numero, cantidad]) => ({
-            numero,
-            cantidad,
-            porcentaje: Number(
-                (cantidad * 100 /
-                Object.values(obj).reduce((a,b) => a+b, 0))
-                .toFixed(2)
-            )
-        }))
-        .sort((a,b) => b.cantidad - a.cantidad)
-        .slice(0, limite);
-}
-
-async function RD84_DIAG_ejecutar() {
-
-    const salida = document.getElementById(
-        "RD84_DIAG_RESULTADO"
-    );
-
-    if (salida) {
-        salida.textContent =
-            "LEYENDO HISTORIAL Y ANALIZANDO SUCESIONES...";
-    }
-
-    try {
-
-        if (typeof RD84_leerHistorialApp !== "function") {
-            throw new Error(
-                "No existe el lector de historial RD84."
-            );
-        }
-
-        const historial = await RD84_leerHistorialApp();
-
-        if (!Array.isArray(historial) || !historial.length) {
-            throw new Error(
-                "No se encontraron registros históricos válidos."
-            );
-        }
-
-        const ordenTurnos = {
-            PREVIA: 0,
-            PRIMERA: 1,
-            MATUTINA: 2,
-            VESPERTINA: 3,
-            NOCTURNA: 4
-        };
-
-        const ordenados = historial
-            .map((r, indice) => ({
-                fecha: String(r.fecha || "").slice(0, 10),
-                fechaMs: RD84_DIAG_fecha(r.fecha),
-                provincia: RD84_normalizar(r.provincia),
-                turno: RD84_normalizar(r.turno),
-                numero: RD84_numero4(r.numero),
-                indice
-            }))
-            .filter(r =>
-                r.fechaMs &&
-                RD84_PROVINCIAS.includes(r.provincia) &&
-                RD84_TURNOS.includes(r.turno) &&
-                /^\d{4}$/.test(r.numero)
-            );
-
-        ordenados.sort((a,b) =>
-            a.fechaMs - b.fechaMs ||
-            ordenTurnos[a.turno] - ordenTurnos[b.turno] ||
-            a.indice - b.indice
-        );
-
-        const porProvincia = {};
-
-        RD84_PROVINCIAS.forEach(p => {
-            porProvincia[p] = [];
-        });
-
-        ordenados.forEach(r => {
-            porProvincia[r.provincia].push(r);
-        });
-
-        const tramos = {};
-        const sucesiones = {};
-        const errores = {
-            registrosDuplicados: 0,
-            saltosDeTurno: 0,
-            fechasInvalidas: historial.length - ordenados.length
-        };
-
-        let totalComparaciones = 0;
-        let totalSucesiones = 0;
-
-        const nombresTramos = [
-            "PREVIA → PRIMERA",
-            "PRIMERA → MATUTINA",
-            "MATUTINA → VESPERTINA",
-            "VESPERTINA → NOCTURNA",
-            "NOCTURNA → PREVIA"
-        ];
-
-        RD84_PROVINCIAS.forEach(provincia => {
-
-            const listaOriginal = porProvincia[provincia];
-
-            // Detectar duplicados de provincia, fecha y turno.
-            const gruposFechaTurno = {};
-
-            listaOriginal.forEach(r => {
-                const clave = r.fecha + "|" + r.turno;
-
-                if (!gruposFechaTurno[clave]) {
-                    gruposFechaTurno[clave] = [];
-                }
-
-                gruposFechaTurno[clave].push(r);
-            });
-
-            const lista = [];
-
-            Object.values(gruposFechaTurno).forEach(grupo => {
-
-                if (grupo.length > 1) {
-                    errores.registrosDuplicados += grupo.length - 1;
-                    return;
-                }
-
-                lista.push(grupo[0]);
-            });
-
-            lista.sort((a,b) =>
-                a.fechaMs - b.fechaMs ||
-                ordenTurnos[a.turno] - ordenTurnos[b.turno]
-            );
-
-            for (let i = 0; i < lista.length - 1; i++) {
-
-                const a = lista[i];
-                const b = lista[i + 1];
-
-                totalComparaciones++;
-
-                const ia = ordenTurnos[a.turno];
-                const ib = ordenTurnos[b.turno];
-
-                const dias = Math.round(
-                    (b.fechaMs - a.fechaMs) / 86400000
-                );
-
-                const continuidad =
-                    (dias === 0 && ib === ia + 1) ||
-                    (dias === 1 && ia === 4 && ib === 0);
-
-                if (!continuidad) {
-                    errores.saltosDeTurno++;
-                    continue;
-                }
-
-                const tramo = nombresTramos[ia];
-
-                const ambosOrigen = a.numero.slice(-2);
-                const ambosDestino = b.numero.slice(-2);
-                const ternoDestino = b.numero.slice(-3);
-                const cuaternoDestino = b.numero;
-
-                const claveTramo =
-                    provincia + "|" + tramo;
-
-                if (!tramos[claveTramo]) {
-                    tramos[claveTramo] = {
-                        provincia,
-                        tramo,
-                        cantidad: 0,
-                        ambosOrigen: {},
-                        ambosDestino: {},
-                        ternosDestino: {},
-                        cuaternosDestino: {}
-                    };
-                }
-
-                const t = tramos[claveTramo];
-
-                t.cantidad++;
-
-                RD84_DIAG_contar(
-                    t.ambosOrigen,
-                    ambosOrigen
-                );
-
-                RD84_DIAG_contar(
-                    t.ambosDestino,
-                    ambosDestino
-                );
-
-                RD84_DIAG_contar(
-                    t.ternosDestino,
-                    ternoDestino
-                );
-
-                RD84_DIAG_contar(
-                    t.cuaternosDestino,
-                    cuaternoDestino
-                );
-
-                const claveSucesion =
-                    provincia + "|" +
-                    tramo + "|" +
-                    ambosOrigen;
-
-                if (!sucesiones[claveSucesion]) {
-                    sucesiones[claveSucesion] = {
-                        provincia,
-                        tramo,
-                        ambosOrigen,
-                        cantidad: 0,
-                        destinos: {},
-                        ternos: {},
-                        cuaternos: {}
-                    };
-                }
-
-                const s = sucesiones[claveSucesion];
-
-                s.cantidad++;
-
-                RD84_DIAG_contar(
-                    s.destinos,
-                    ambosDestino
-                );
-
-                RD84_DIAG_contar(
-                    s.ternos,
-                    ternoDestino
-                );
-
-                RD84_DIAG_contar(
-                    s.cuaternos,
-                    cuaternoDestino
-                );
-
-                totalSucesiones++;
-            }
-        });
-
-        // Preparar rankings de cada tramo.
-        Object.values(tramos).forEach(t => {
-
-            t.topAmbosOrigen =
-                RD84_DIAG_ranking(t.ambosOrigen);
-
-            t.topAmbosDestino =
-                RD84_DIAG_ranking(t.ambosDestino);
-
-            t.topTernosDestino =
-                RD84_DIAG_ranking(t.ternosDestino);
-
-            t.topCuaternosDestino =
-                RD84_DIAG_ranking(t.cuaternosDestino);
-        });
-
-        // Preparar ranking de cada sucesión.
-        Object.values(sucesiones).forEach(s => {
-
-            s.topDestinos =
-                RD84_DIAG_ranking(s.destinos, 10);
-
-            s.topTernos =
-                RD84_DIAG_ranking(s.ternos, 10);
-
-            s.topCuaternos =
-                RD84_DIAG_ranking(s.cuaternos, 10);
-        });
-
-        const resumenProvincia = {};
-
-        RD84_PROVINCIAS.forEach(p => {
-
-            const registros = ordenados.filter(
-                r => r.provincia === p
-            );
-
-            resumenProvincia[p] = {
-                registros: registros.length,
-                sucesiones: 0
-            };
-        });
-
-        Object.values(tramos).forEach(t => {
-            resumenProvincia[t.provincia].sucesiones +=
-                t.cantidad;
-        });
-
-        const informe = {
-            version: RD84_DIAG_VERSION,
-            fecha: new Date().toLocaleString(),
-            registrosLeidos: historial.length,
-            registrosValidos: ordenados.length,
-            totalComparaciones,
-            totalSucesiones,
-            cantidadPatrones: Object.keys(sucesiones).length,
-            cantidadTramos: Object.keys(tramos).length,
-            errores,
-            resumenProvincia,
-            tramos,
-            sucesiones
-        };
-
-        window.RD84_DIAGNOSTICO_SUCESIONES = informe;
-
-        const lineas = [
-            "🧠 DIAGNOSTICO DEL MOTOR DE SUCESIONES",
-            "======================================",
-            "Version: " + informe.version,
-            "Fecha: " + informe.fecha,
-            "",
-            "BASE HISTORICA",
-            "Registros leidos: " + informe.registrosLeidos,
-            "Registros validos: " + informe.registrosValidos,
-            "Comparaciones realizadas: " + totalComparaciones,
-            "Sucesiones validas: " + totalSucesiones,
-            "Patrones diferentes: " + informe.cantidadPatrones,
-            "Tramos con datos: " + informe.cantidadTramos,
-            "",
-            "CONTROL DE CALIDAD",
-            "Fechas o registros invalidos: " +
-                errores.fechasInvalidas,
-            "Duplicados fecha/turno: " +
-                errores.registrosDuplicados,
-            "Saltos o discontinuidades: " +
-                errores.saltosDeTurno,
-            "",
-            "RESUMEN POR PROVINCIA"
-        ];
-
-        Object.entries(resumenProvincia).forEach(
-            ([p,d]) => {
-                lineas.push(
-                    p + ": " + d.registros +
-                    " registros / " + d.sucesiones +
-                    " sucesiones"
-                );
-            }
-        );
-
-        lineas.push(
-            "",
-            "RESULTADOS POR TRAMO Y PROVINCIA"
-        );
-
-        Object.values(tramos)
-            .sort((a,b) =>
-                a.provincia.localeCompare(b.provincia) ||
-                nombresTramos.indexOf(a.tramo) -
-                nombresTramos.indexOf(b.tramo)
-            )
-            .forEach(t => {
-
-                lineas.push(
-                    "",
-                    t.provincia + " — " + t.tramo,
-                    "Transiciones: " + t.cantidad,
-                    "Ambos de origen: " +
-                        t.topAmbosOrigen
-                            .slice(0,5)
-                            .map(x => x.numero + "(" + x.cantidad + ")")
-                            .join(", "),
-                    "Ambos destino: " +
-                        t.topAmbosDestino
-                            .slice(0,5)
-                            .map(x => x.numero + "(" + x.cantidad + ")")
-                            .join(", "),
-                    "Ternos destino: " +
-                        t.topTernosDestino
-                            .slice(0,5)
-                            .map(x => x.numero + "(" + x.cantidad + ")")
-                            .join(", "),
-                    "Cuaternos destino: " +
-                        t.topCuaternosDestino
-                            .slice(0,5)
-                            .map(x => x.numero + "(" + x.cantidad + ")")
-                            .join(", ")
-                );
-            });
-
-        lineas.push(
-            "",
-            "DIAGNOSTICO FINAL",
-            "El informe es descriptivo.",
-            "Todavia no mide aciertos predictivos.",
-            "La base original no fue modificada."
-        );
-
-        if (salida) {
-            salida.textContent = lineas.join("\n");
-        }
-
-        console.log(
-            "RD84 DIAGNOSTICO DE SUCESIONES:",
-            informe
-        );
-
-        return informe;
-
-    } catch(error) {
-
-        console.error(
-            "ERROR DIAGNOSTICO SUCESIONES:",
-            error
-        );
-
-        if (salida) {
-            salida.textContent =
-                "ERROR EN DIAGNOSTICO:\n" +
-                (error.message || error);
-        }
-
-        throw error;
-    }
-}
-
-function RD84_DIAG_instalar() {
-
-    const panel = document.getElementById(
-        "RD84_PANEL_DIRECTOR"
-    );
-
-    if (!panel) return false;
-
-    if (document.getElementById(
-        "RD84_DIAG_BOTON"
-    )) return true;
-
-    const seccion = document.createElement("div");
-
-    seccion.className = "rd84-seccion";
-
-    const titulo = document.createElement("h3");
-    titulo.textContent =
-        "🧠 Diagnóstico del motor de sucesiones";
-
-    const descripcion = document.createElement("p");
-    descripcion.textContent =
-        "Analiza continuidades, ambos, ternos y cuaternos por provincia y turno.";
-
-    const boton = document.createElement("button");
-    boton.id = "RD84_DIAG_BOTON";
-    boton.className = "rd84-verde";
-    boton.textContent =
-        "ANALIZAR MOTOR DE SUCESIONES";
-
-    const resultado = document.createElement("div");
-    resultado.id = "RD84_DIAG_RESULTADO";
-    resultado.className = "rd84-salida";
-    resultado.textContent =
-        "Esperando diagnóstico de sucesiones...";
-
-    seccion.appendChild(titulo);
-    seccion.appendChild(descripcion);
-    seccion.appendChild(boton);
-    seccion.appendChild(resultado);
-
-    panel.appendChild(seccion);
-
-    boton.onclick = async function() {
-
-        boton.disabled = true;
-        boton.textContent = "ANALIZANDO...";
-
-        try {
-            await RD84_DIAG_ejecutar();
-        } catch(error) {
-            console.error(error);
-        } finally {
-            boton.disabled = false;
-            boton.textContent =
-                "ANALIZAR MOTOR DE SUCESIONES";
-        }
-    };
-
-    return true;
-}
-
-(function RD84_DIAG_INICIAR() {
-
-    function intentar() {
-
-        if (!RD84_DIAG_instalar()) {
-            setTimeout(intentar, 500);
-        }
-    }
-
-    if (document.readyState === "loading") {
-        document.addEventListener(
-            "DOMContentLoaded",
-            intentar,
-            { once: true }
-        );
-    } else {
-        intentar();
-    }
-
-})();
-
-//////////////////////////////////////////////////////////////
-// FIN BLOQUE 8
-//////////////////////////////////////////////////////////////
-
-/* =====================================================
-   EMI TESLA PRO — CORRECCIÓN DE HISTÓRICO
-   BLOQUE 10 — FECHAS Y AUDITORÍA
-===================================================== */
-
-function RD84_ML_NORMALIZAR_FECHA(valor) {
-    if (valor === null || valor === undefined) return "";
-
-    let s = String(valor).trim();
-    if (!s) return "";
-
-    // ISO: 2026-12-28 o 2026-12-28T...
-    let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-
-    if (m) {
-        return RD84_ML_VALIDAR_FECHA(+m[1], +m[2], +m[3]);
-    }
-
-    // Argentina: 28/12/2026 o 28-12-26
-    m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
-
-    if (m) {
-        let anio = +m[3];
-        if (anio < 100) anio += 2000;
-
-        return RD84_ML_VALIDAR_FECHA(anio, +m[2], +m[1]);
-    }
-
-    // Formato compacto: 20261228
-    m = s.match(/^(\d{4})(\d{2})(\d{2})$/);
-
-    if (m) {
-        return RD84_ML_VALIDAR_FECHA(+m[1], +m[2], +m[3]);
-    }
-
-    return "";
-}
-
-function RD84_ML_VALIDAR_FECHA(anio, mes, dia) {
-    if (!anio || mes < 1 || mes > 12 || dia < 1 || dia > 31) {
-        return "";
-    }
-
-    const fecha = new Date(Date.UTC(anio, mes - 1, dia));
-
-    if (
-        fecha.getUTCFullYear() !== anio ||
-        fecha.getUTCMonth() !== mes - 1 ||
-        fecha.getUTCDate() !== dia
-    ) {
-        return "";
-    }
-
-    return [
-        String(anio).padStart(4, "0"),
-        String(mes).padStart(2, "0"),
-        String(dia).padStart(2, "0")
-    ].join("-");
-}
-
-function RD84_ML_LIMPIAR(datos) {
-    const grupos = new Map();
-
-    const auditoria = {
-        originales: (datos || []).length,
-        fechaInvalida: 0,
-        provinciaInvalida: 0,
-        turnoInvalido: 0,
-        numeroInvalido: 0,
-        registrosEvaluados: 0,
-        duplicados: 0,
-        ambiguos: 0,
-        validos: 0,
-        ejemplosAmbiguos: []
-    };
-
-    for (const r of datos || []) {
-        const fecha = RD84_ML_NORMALIZAR_FECHA(r.fecha);
-        const provincia = RD84_normalizar(r.provincia);
-        const turno = RD84_normalizar(r.turno);
-        const numero = RD84_numero4(r.numero);
-
-        if (!fecha) {
-            auditoria.fechaInvalida++;
-            continue;
-        }
-
-        if (!RD84_PROVINCIAS.includes(provincia)) {
-            auditoria.provinciaInvalida++;
-            continue;
-        }
-
-        if (!RD84_TURNOS.includes(turno)) {
-            auditoria.turnoInvalido++;
-            continue;
-        }
-
-        if (!/^\d{4}$/.test(numero)) {
-            auditoria.numeroInvalido++;
-            continue;
-        }
-
-        auditoria.registrosEvaluados++;
-
-        const registro = { fecha, turno, provincia, numero };
-        const clave = RD84_ML_clave(registro);
-
-        if (!grupos.has(clave)) grupos.set(clave, []);
-        grupos.get(clave).push(registro);
-    }
-
-    const limpios = [];
-
-    for (const [clave, lista] of grupos.entries()) {
-        const numeros = [...new Set(lista.map(x => x.numero))];
-
-        if (numeros.length > 1) {
-            auditoria.ambiguos++;
-
-            if (auditoria.ejemplosAmbiguos.length < 20) {
-                auditoria.ejemplosAmbiguos.push({
-                    clave,
-                    numeros,
-                    cantidadRegistros: lista.length
-                });
-            }
-
-            continue;
-        }
-
-        limpios.push(lista[0]);
-
-        auditoria.duplicados += lista.length - 1;
-    }
-
-    auditoria.validos = limpios.length;
-
-    return {
-        registros: RD84_ML_ordenar(limpios),
-        duplicados: auditoria.duplicados,
-        ambiguos: auditoria.ambiguos,
-        auditoria
-    };
-}
-
-/* =====================================================
-   ENTRENAMIENTO CON AUDITORÍA DETALLADA
-===================================================== */
-
-async function RD84_ML_ENTRENAR() {
-    if (RD84_ML_OCUPADO) {
-        throw new Error("El entrenamiento ya está en marcha.");
-    }
-
-    RD84_ML_OCUPADO = true;
-
-    try {
-        const bruto = await RD84_leerHistorialApp();
-        const limpio = RD84_ML_LIMPIAR(bruto);
-
-        const ejemplos = RD84_ML_EJEMPLOS(limpio.registros);
-
-        if (ejemplos.length < 100) {
-            throw new Error(
-                "No hay suficientes sucesiones válidas. Revisá la auditoría."
-            );
-        }
-
-        const corte = Math.floor(ejemplos.length * 0.8);
-
-        const entrenamiento = ejemplos.slice(0, corte);
-        const prueba = ejemplos.slice(corte);
-
-        const modeloPrueba = RD84_ML_CREAR_MODELO();
-        const perdidas = [];
-
-        for (let epoca = 0; epoca < 3; epoca++) {
-            perdidas.push(
-                RD84_ML_ENTRENAR_EPOCA(
-                    modeloPrueba,
-                    entrenamiento,
-                    0.012
-                )
-            );
-        }
-
-        let exactos = 0;
-        let ternos = 0;
-        let ambos = 0;
-
-        for (const ejemplo of prueba) {
-            const salida = RD84_ML_PREDECIR(
-                modeloPrueba,
-                ejemplo.entrada
-            );
-
-            const numero = salida.map(p =>
-                p.indexOf(Math.max(...p))
-            ).join("");
-
-            if (numero === ejemplo.objetivo) exactos++;
-            if (numero.slice(-3) === ejemplo.objetivo.slice(-3)) ternos++;
-            if (numero.slice(-2) === ejemplo.objetivo.slice(-2)) ambos++;
-        }
-
-        const modeloFinal = RD84_ML_CREAR_MODELO();
-
-        for (let epoca = 0; epoca < 3; epoca++) {
-            RD84_ML_ENTRENAR_EPOCA(
-                modeloFinal,
-                ejemplos,
-                0.012
-            );
-        }
-
-        modeloFinal.entrenado = true;
-        modeloFinal.fecha = new Date().toISOString();
-        modeloFinal.registros = limpio.registros.length;
-        modeloFinal.ejemplos = ejemplos.length;
-
-        RD84_ML_MODELO = modeloFinal;
-
-        await RD84_ML_GUARDAR_MODELO(modeloFinal);
-
-        RD84_ML_INFORME = {
-            estado: "ENTRENAMIENTO COMPLETADO",
-            auditoria: limpio.auditoria,
-            registrosOriginales: bruto.length,
-            registrosValidos: limpio.registros.length,
-            duplicados: limpio.duplicados,
-            clavesAmbiguasExcluidas: limpio.ambiguos,
-            ejemplos: ejemplos.length,
-            ejemplosEntrenamiento: entrenamiento.length,
-            ejemplosPrueba: prueba.length,
-            aciertosExactos: exactos,
-            aciertosTerno: ternos,
-            aciertosAmbos: ambos,
-            perdidaPorEpoca: perdidas,
-            aclaracion:
-                "Evaluación cronológica de referencia, no garantía de acierto."
-        };
-
-        return RD84_ML_INFORME;
-
-    } finally {
-        RD84_ML_OCUPADO = false;
-    }
-}
-
-
-        
-/* =====================================================
-   EMI TESLA PRO — ROBOT DIRECTOR IA INTEGRAL V1
-   INDEX 86
-===================================================== */
-
-(function RD84_INSTALAR_INTEGRACION_INTEGRAL(){
-
-  if (window.__RD84_INTEGRACION_INTEGRAL_V1__) return;
-  window.__RD84_INTEGRACION_INTEGRAL_V1__ = true;
-
-  const estado = {
-    ocupado: false,
-    firmaBase: "",
-    ultimoInforme: null,
-    motores: []
-  };
-
-  function registrar(nombre, ok, detalle){
-    estado.motores.push({
-      nombre,
-      ok: !!ok,
-      detalle: String(detalle || "")
-    });
-  }
-
-  async function ejecutarMotor(nombre, fn){
-
-    if (typeof fn !== "function") {
-      registrar(nombre, false, "Función no disponible.");
-      return false;
-    }
-
-    try {
-      const r = await fn();
-
-      if (r && r.ok === false) {
-        registrar(nombre, false,
-          r.mensaje || "No pudo completar.");
-        return false;
-      }
-
-      registrar(nombre, true, "Ejecutado.");
-      return true;
-
-    } catch(e) {
-
-      registrar(nombre, false,
-        e && e.message ? e.message : e);
-
-      console.warn("RD84 integración:", nombre, e);
-      return false;
-    }
-  }
-
-  async function preparar(){
-
-    if (estado.ocupado) return estado.ultimoInforme;
-
-    estado.ocupado = true;
-    estado.motores = [];
-
-    try {
-
-      if (typeof RD84_abrirBase === "function") {
-        await RD84_abrirBase();
-      }
-
-      if (typeof RD84_leerHistorialApp !== "function") {
-        throw new Error(
-          "No está disponible el lector histórico V48."
-        );
-      }
-
-      const hist = await RD84_leerHistorialApp();
-
-      const firma =
-        String(hist.length) + "|" +
-        String(hist.length ? hist[hist.length-1].fecha : "") + "|" +
-        String(hist.length ? hist[hist.length-1].numero : "");
-
-      if (firma !== estado.firmaBase) {
-
-        await ejecutarMotor(
-          "Orquestador IA V61",
-          window.ejecutarSistemaInteligenteV61
-        );
-
-        await ejecutarMotor(
-          "Aprendizaje Bloque 11",
-          window.ejecutarBloque11IA
-        );
-
-        await ejecutarMotor(
-          "Análisis histórico RD84",
-          window.RD84_ejecutarAnalisis
-        );
-
-        await ejecutarMotor(
-          "Multiventana V60",
-          window.construirBloque12V60
-        );
-
-        estado.firmaBase = firma;
-
-      } else {
-
-        registrar(
-          "Memorias IA",
-          true,
-          "Base sin cambios; se reutiliza el aprendizaje."
-        );
-
-        await ejecutarMotor(
-          "Análisis histórico RD84",
-          window.RD84_ejecutarAnalisis
-        );
-      }
-
-      estado.ultimoInforme = {
-        ok: true,
-        registrosPrimeraPosicion: hist.length,
-        provincias: 7,
-        motores: estado.motores.slice(),
-        advertencia:
-          "La efectividad debe comprobarse con backtesting cronológico."
+    const raw=await leerV48(STORES_V48.historico);
+    const validos=[];
+    const invalidos=[];
+
+    for(const d of (raw||[])){
+      const r={
+        fecha:fechaISO(d.fecha),
+        turno:normalizarTexto(d.turno),
+        provincia:normalizarTexto(d.provincia),
+        numero:numero4(d.numero)
       };
 
-      window.RD84_INFORME_INTEGRAL =
-        estado.ultimoInforme;
+      if(!r.fecha ||
+         !TURNOS.includes(r.turno) ||
+         !PROVINCIAS.includes(r.provincia) ||
+         r.numero.length!==4){
+        invalidos.push(d);
+        continue;
+      }
 
-      return estado.ultimoInforme;
-
-    } finally {
-
-      estado.ocupado = false;
-
+      validos.push(r);
     }
+
+    // Duplicados idénticos se consolidan.
+    // Claves con resultados distintos se excluyen y se informan.
+    const grupos=new Map();
+
+    for(const r of validos){
+      const k=clave(r);
+      if(!grupos.has(k)) grupos.set(k,[]);
+      grupos.get(k).push(r);
+    }
+
+    const limpios=[];
+    const conflictos=[];
+    let duplicados=0;
+
+    for(const [k,arr] of grupos){
+      const unicos=[...new Set(arr.map(x=>x.numero))];
+
+      if(unicos.length>1){
+        conflictos.push({clave:k,numeros:unicos});
+        continue;
+      }
+
+      limpios.push(arr[0]);
+      duplicados += arr.length-1;
+    }
+
+    return {
+      datos:ordenar(limpios),
+      totalOriginal:(raw||[]).length,
+      totalValidos:validos.length,
+      invalidos:invalidos.length,
+      duplicados,
+      conflictos:conflictos.length,
+      detalleConflictos:conflictos.slice(0,20)
+    };
   }
 
-  window.RD84_prepararCerebroIntegral = preparar;
-  /* ==============================================
-     CONEXIÓN CON EL GENERADOR ORIGINAL
-  ============================================== */
+  function siguienteTurno(t){
+    return SIGUIENTE[t]||null;
+        }
+  function obtenerContextos(hist,fecha,turno){
+    const prevTurno = turno==="PREVIA"
+      ? "NOCTURNA"
+      : TURNOS[ORDEN[turno]-1];
 
-  const generadorOriginal =
-    window.RD84_generarPrediccionGlobal;
+    const previos=hist.filter(r=>
+      r.fecha<fecha ||
+      (r.fecha===fecha && ORDEN[r.turno]<ORDEN[turno])
+    );
 
-  if (typeof generadorOriginal === "function") {
+    const porProvincia=new Map();
 
-    window.RD84_generarPrediccionGlobal =
-      async function(turno, fechaObjetivo){
+    for(const r of previos){
+      if(r.turno!==prevTurno) continue;
 
-        try {
+      const anterior=porProvincia.get(r.provincia);
 
-          const informe = await preparar();
+      if(!anterior || r.fecha>anterior.fecha)
+        porProvincia.set(r.provincia,r);
+    }
 
-          const resultado =
-            await generadorOriginal.apply(this, arguments);
+    return [...porProvincia.values()];
+  }
 
-          if (resultado && resultado.prediccion) {
+  function puntuar(hist,fecha,turno){
+    const contexts=obtenerContextos(hist,fecha,turno);
+    const score=new Map();
+    const explicacion=new Map();
 
-            resultado.prediccion.integracionIA = {
+    const sumar=(n,p,tag)=>{
+      if(!n)return;
 
-              version: "INTEGRAL_V1",
+      score.set(n,(score.get(n)||0)+p);
 
-              motoresEjecutados:
-                (informe.motores || [])
-                .filter(x => x.ok)
-                .map(x => x.nombre),
+      if(!explicacion.has(n))
+        explicacion.set(n,[]);
 
-              motoresConProblemas:
-                (informe.motores || [])
-                .filter(x => !x.ok)
-                .map(x => x.nombre),
+      explicacion.get(n).push(tag);
+    };
 
-              registrosPrimeraPosicion:
-                informe.registrosPrimeraPosicion
-            };
+    const porProv=new Map();
 
-            resultado.prediccion.aclaracionIntegracion =
-              informe.advertencia;
+    for(const r of hist){
+      if(!porProv.has(r.provincia))
+        porProv.set(r.provincia,[]);
+
+      porProv.get(r.provincia).push(r);
+    }
+
+    let totalTransiciones=0;
+
+    // Sucesiones reales por provincia y turno.
+    for(const ctx of contexts){
+      const arr=porProv.get(ctx.provincia)||[];
+      const conteo=new Map();
+
+      for(let i=1;i<arr.length;i++){
+        const prev=arr[i-1];
+        const actual=arr[i];
+
+        if(prev.turno===ctx.turno &&
+           actual.turno===turno &&
+           ambos(prev.numero)===ambos(ctx.numero)){
+
+          const n=ambos(actual.numero);
+          conteo.set(n,(conteo.get(n)||0)+1);
+        }
+      }
+
+      const n=[...conteo.values()].reduce((a,b)=>a+b,0);
+      totalTransiciones+=n;
+
+      for(const [num,c] of conteo){
+        sumar(
+          num,
+          (c/(n||1))*3.0,
+          "sucesión histórica por provincia/turno"
+        );
+      }
+    }
+
+    // Frecuencia histórica específica del turno.
+    const freq=new Map();
+    let suma=0;
+
+    for(let i=0;i<hist.length;i++){
+      const r=hist[i];
+
+      if(r.fecha>=fecha || r.turno!==turno)continue;
+
+      const age=Math.max(
+        0,
+        (Date.parse(fecha)-Date.parse(r.fecha))/86400000
+      );
+
+      const w=1/(1+age/90);
+      const n=ambos(r.numero);
+
+      freq.set(n,(freq.get(n)||0)+w);
+      suma+=w;
+    }
+
+    for(const [n,c] of freq){
+      sumar(
+        n,
+        0.9*c/(suma||1),
+        "frecuencia ponderada del turno"
+      );
+    }
+
+    // Recencia del turno.
+    const recientes=hist
+      .filter(r=>r.fecha<fecha && r.turno===turno)
+      .slice(-180);
+
+    recientes.forEach((r,i)=>{
+      sumar(
+        ambos(r.numero),
+        0.45*(i+1)/Math.max(1,recientes.length),
+        "recencia"
+      );
+    });
+
+    const ranking=[...score.entries()]
+      .map(([numero,puntaje])=>({
+        numero,
+        puntaje:Number(puntaje.toFixed(6)),
+        evidencias:[...new Set(explicacion.get(numero)||[])]
+      }))
+      .sort((a,b)=>
+        b.puntaje-a.puntaje ||
+        a.numero.localeCompare(b.numero)
+      );
+
+    return {
+      ranking,
+      contextos:contexts.length,
+      totalTransiciones
+    };
+  }
+
+  function generarDesde(hist,fecha,turno){
+    const r=puntuar(hist,fecha,turno);
+
+    const elegibles=r.ranking.filter(x=>
+      x.numero && x.numero.length===2
+    );
+
+    const usados=new Set();
+    const picks=[];
+
+    for(const x of elegibles){
+      if(!usados.has(x.numero)){
+        picks.push(x);
+        usados.add(x.numero);
+      }
+
+      if(picks.length===2)break;
+    }
+
+    // Respaldo por frecuencia histórica.
+    if(picks.length<2){
+      const f=new Map();
+
+      hist
+        .filter(x=>x.fecha<fecha && x.turno===turno)
+        .forEach(x=>{
+          const n=ambos(x.numero);
+          f.set(n,(f.get(n)||0)+1);
+        });
+
+      [...f.entries()]
+        .sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))
+        .forEach(([n,c])=>{
+          if(!usados.has(n)&&picks.length<2){
+            picks.push({
+              numero:n,
+              puntaje:0,
+              evidencias:["respaldo por frecuencia histórica"],
+              conteo:c
+            });
+            usados.add(n);
           }
+        });
+    }
 
-          return resultado;
-
-        } catch(e) {
-
-          console.error("RD84 Robot Integral:", e);
-
-          return {
-            ok: false,
-            mensaje:
-              "No se pudo preparar la integración IA: " +
-              (e.message || e)
-          };
-        }
-      };
+    return {
+      fecha,
+      turno,
+      principal:picks[0]?.numero||null,
+      apoyo:picks[1]?.numero||null,
+      ranking:elegibles.slice(0,10),
+      registrosEntrenamiento:hist.filter(x=>x.fecha<fecha).length,
+      provinciasContexto:r.contextos,
+      transicionesUsadas:r.totalTransiciones,
+      advertencia:"Ranking estadístico histórico; no garantiza aciertos ni demuestra ventaja sobre el azar."
+    };
   }
 
-  /* ==============================================
-     INFORME DEL CEREBRO INTEGRAL
-  ============================================== */
+  async function conectar(){
+    await abrirDB();
 
-  window.RD84_informeCerebroIntegral =
-    async function(){
+    const r=await leerHistorico();
+    cache=r.datos;
 
-      const r = await preparar();
-
-      return JSON.parse(JSON.stringify(r));
+    const info={
+      estado:"CONECTADO",
+      registrosOriginales:r.totalOriginal,
+      registrosValidos:cache.length,
+      registrosInvalidos:r.invalidos,
+      duplicadosIdenticos:r.duplicados,
+      clavesConflictivasExcluidas:r.conflictos,
+      provincias:PROVINCIAS.length,
+      turnos:TURNOS.length,
+      fuente:"V48 / historico / primera posición"
     };
 
-  console.info(
-    "ROBOT DIRECTOR IA INTEGRAL V1 INSTALADO"
-  );
-
-})();
-
-    /* =========================================================
-   EMI TESLA PRO — ROBOT DIRECTOR
-   BLOQUE 7 — MOTOR NEURONAL ADAPTATIVO V1
-   Aprende únicamente primera posición de 7 provincias.
-   Excluye completamente Correntina independiente.
-========================================================= */
-
-const RD84_ML_VERSION = "RD84_ML_V1";
-const RD84_ML_OCULTAR_CORR = true;
-
-let RD84_ML_MODELO = null;
-let RD84_ML_INFORME = null;
-let RD84_ML_OCUPADO = false;
-
-function RD84_ML_azar() {
-    return (Math.random() - 0.5) * 0.12;
-}
-
-function RD84_ML_sigmoid(x) {
-    return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, x))));
-}
-
-function RD84_ML_softmax(valores) {
-    const max = Math.max(...valores);
-    const exps = valores.map(x => Math.exp(x - max));
-    const suma = exps.reduce((a,b) => a+b, 0) || 1;
-    return exps.map(x => x / suma);
-}
-
-function RD84_ML_clave(r) {
-    return [
-        r.fecha,
-        r.turno,
-        r.provincia
-    ].join("|");
-}
-
-function RD84_ML_ordenar(datos) {
-    const ordenTurno = {
-        PREVIA: 1,
-        PRIMERA: 2,
-        MATUTINA: 3,
-        VESPERTINA: 4,
-        NOCTURNA: 5
-    };
-
-    return [...datos].sort((a,b) => {
-        const fa = String(a.fecha).slice(0,10);
-        const fb = String(b.fecha).slice(0,10);
-
-        if (fa !== fb) return fa.localeCompare(fb);
-
-        return (ordenTurno[a.turno] || 9) -
-               (ordenTurno[b.turno] || 9);
+    await guardar("estado",{
+      tipo:"CONEXION_ROBOT_NUEVO",
+      ...info
     });
-}
 
-/* Una entrada por provincia, fecha y turno.
-   Si hay dos números distintos para la misma clave,
-   se excluye esa clave para evitar duplicados dudosos. */
+    ultimoInforme=info;
 
-function RD84_ML_LIMPIAR(datos) {
-    const grupos = new Map();
+    return {...info,conflictos:r.detalleConflictos};
+  }
 
-    for (const r of datos || []) {
-        const provincia = RD84_normalizar(r.provincia);
-        const turno = RD84_normalizar(r.turno);
-        const numero = RD84_numero4(r.numero);
-        const fecha = String(r.fecha || "").slice(0,10);
+  async function generar(turno,fecha){
+    if(!db)await abrirDB();
+    if(!cache.length) await conectar();
 
-        if (!RD84_PROVINCIAS.includes(provincia)) continue;
-        if (!RD84_TURNOS.includes(turno)) continue;
-        if (!/^\d{4}$/.test(numero)) continue;
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) continue;
+    turno=normalizarTexto(turno);
+    fecha=fechaISO(fecha);
 
-        const registro = { fecha, turno, provincia, numero };
-        const clave = RD84_ML_clave(registro);
+    if(!TURNOS.includes(turno)||!fecha)
+      throw new Error("Fecha o turno inválido.");
 
-        if (!grupos.has(clave)) grupos.set(clave, []);
-        grupos.get(clave).push(registro);
+    const p=generarDesde(cache,fecha,turno);
+
+    if(!p.principal||!p.apoyo)
+      throw new Error("No hay dos ambos históricos válidos para generar. Cargá más histórico.");
+
+    const id=await guardar("predicciones",{
+      version:"RD_NUEVO_V1",
+      fechaObjetivo:fecha,
+      turno,
+      principal:p.principal,
+      apoyo:p.apoyo,
+      ranking:p.ranking,
+      registrosEntrenamiento:p.registrosEntrenamiento,
+      estado:"PENDIENTE",
+      metodo:"SUCESIONES + FRECUENCIA POR TURNO"
+    });
+
+    return {...p,idPrediccion:id};
+        }
+    function obtenerContextos(hist,fecha,turno){
+    const prevTurno = turno==="PREVIA"
+      ? "NOCTURNA"
+      : TURNOS[ORDEN[turno]-1];
+
+    const previos=hist.filter(r=>
+      r.fecha<fecha ||
+      (r.fecha===fecha && ORDEN[r.turno]<ORDEN[turno])
+    );
+
+    const porProvincia=new Map();
+
+    for(const r of previos){
+      if(r.turno!==prevTurno) continue;
+
+      const anterior=porProvincia.get(r.provincia);
+
+      if(!anterior || r.fecha>anterior.fecha)
+        porProvincia.set(r.provincia,r);
     }
 
-    const limpios = [];
-    let duplicados = 0;
-    let ambiguos = 0;
+    return [...porProvincia.values()];
+  }
 
-    for (const lista of grupos.values()) {
-        const unicos = [...new Set(lista.map(x => x.numero))];
+  function puntuar(hist,fecha,turno){
+    const contexts=obtenerContextos(hist,fecha,turno);
+    const score=new Map();
+    const explicacion=new Map();
 
-        if (unicos.length > 1) {
-            ambiguos++;
-            continue;
+    const sumar=(n,p,tag)=>{
+      if(!n)return;
+
+      score.set(n,(score.get(n)||0)+p);
+
+      if(!explicacion.has(n))
+        explicacion.set(n,[]);
+
+      explicacion.get(n).push(tag);
+    };
+
+    const porProv=new Map();
+
+    for(const r of hist){
+      if(!porProv.has(r.provincia))
+        porProv.set(r.provincia,[]);
+
+      porProv.get(r.provincia).push(r);
+    }
+
+    let totalTransiciones=0;
+
+    // Sucesiones reales por provincia y turno.
+    for(const ctx of contexts){
+      const arr=porProv.get(ctx.provincia)||[];
+      const conteo=new Map();
+
+      for(let i=1;i<arr.length;i++){
+        const prev=arr[i-1];
+        const actual=arr[i];
+
+        if(prev.turno===ctx.turno &&
+           actual.turno===turno &&
+           ambos(prev.numero)===ambos(ctx.numero)){
+
+          const n=ambos(actual.numero);
+          conteo.set(n,(conteo.get(n)||0)+1);
         }
+      }
 
-        limpios.push(lista[0]);
+      const n=[...conteo.values()].reduce((a,b)=>a+b,0);
+      totalTransiciones+=n;
 
-        if (lista.length > 1) duplicados += lista.length - 1;
+      for(const [num,c] of conteo){
+        sumar(
+          num,
+          (c/(n||1))*3.0,
+          "sucesión histórica por provincia/turno"
+        );
+      }
+    }
+
+    // Frecuencia histórica específica del turno.
+    const freq=new Map();
+    let suma=0;
+
+    for(let i=0;i<hist.length;i++){
+      const r=hist[i];
+
+      if(r.fecha>=fecha || r.turno!==turno)continue;
+
+      const age=Math.max(
+        0,
+        (Date.parse(fecha)-Date.parse(r.fecha))/86400000
+      );
+
+      const w=1/(1+age/90);
+      const n=ambos(r.numero);
+
+      freq.set(n,(freq.get(n)||0)+w);
+      suma+=w;
+    }
+
+    for(const [n,c] of freq){
+      sumar(
+        n,
+        0.9*c/(suma||1),
+        "frecuencia ponderada del turno"
+      );
+    }
+
+    // Recencia del turno.
+    const recientes=hist
+      .filter(r=>r.fecha<fecha && r.turno===turno)
+      .slice(-180);
+
+    recientes.forEach((r,i)=>{
+      sumar(
+        ambos(r.numero),
+        0.45*(i+1)/Math.max(1,recientes.length),
+        "recencia"
+      );
+    });
+
+    const ranking=[...score.entries()]
+      .map(([numero,puntaje])=>({
+        numero,
+        puntaje:Number(puntaje.toFixed(6)),
+        evidencias:[...new Set(explicacion.get(numero)||[])]
+      }))
+      .sort((a,b)=>
+        b.puntaje-a.puntaje ||
+        a.numero.localeCompare(b.numero)
+      );
+
+    return {
+      ranking,
+      contextos:contexts.length,
+      totalTransiciones
+    };
+  }
+
+  function generarDesde(hist,fecha,turno){
+    const r=puntuar(hist,fecha,turno);
+
+    const elegibles=r.ranking.filter(x=>
+      x.numero && x.numero.length===2
+    );
+
+    const usados=new Set();
+    const picks=[];
+
+    for(const x of elegibles){
+      if(!usados.has(x.numero)){
+        picks.push(x);
+        usados.add(x.numero);
+      }
+
+      if(picks.length===2)break;
+    }
+
+    // Respaldo por frecuencia histórica.
+    if(picks.length<2){
+      const f=new Map();
+
+      hist
+        .filter(x=>x.fecha<fecha && x.turno===turno)
+        .forEach(x=>{
+          const n=ambos(x.numero);
+          f.set(n,(f.get(n)||0)+1);
+        });
+
+      [...f.entries()]
+        .sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))
+        .forEach(([n,c])=>{
+          if(!usados.has(n)&&picks.length<2){
+            picks.push({
+              numero:n,
+              puntaje:0,
+              evidencias:["respaldo por frecuencia histórica"],
+              conteo:c
+            });
+            usados.add(n);
+          }
+        });
     }
 
     return {
-        registros: RD84_ML_ordenar(limpios),
-        duplicados,
-        ambiguos
+      fecha,
+      turno,
+      principal:picks[0]?.numero||null,
+      apoyo:picks[1]?.numero||null,
+      ranking:elegibles.slice(0,10),
+      registrosEntrenamiento:hist.filter(x=>x.fecha<fecha).length,
+      provinciasContexto:r.contextos,
+      transicionesUsadas:r.totalTransiciones,
+      advertencia:"Ranking estadístico histórico; no garantiza aciertos ni demuestra ventaja sobre el azar."
     };
-}
-
-/* Entrada neuronal:
-   últimos tres resultados de la provincia,
-   provincia y turno que se quiere aprender. */
-
-function RD84_ML_ENTRADA(historial, provincia, turno) {
-    const entrada = new Array(132).fill(0);
-
-    const anteriores = historial.slice(-3);
-
-    anteriores.forEach((r, indice) => {
-        const numero = RD84_numero4(r.numero);
-
-        for (let p = 0; p < 4; p++) {
-            const digito = Number(numero[p]);
-            entrada[indice * 40 + p * 10 + digito] = 1;
-        }
-    });
-
-    const ip = RD84_PROVINCIAS.indexOf(provincia);
-    const it = RD84_TURNOS.indexOf(turno);
-
-    if (ip >= 0) entrada[120 + ip] = 1;
-    if (it >= 0) entrada[127 + it] = 1;
-
-    return entrada;
-}
-
-function RD84_ML_CREAR_MODELO() {
-    const entradas = 132;
-    const ocultas = 16;
-    const salidas = 40;
-
-    const W1 = Array.from(
-        {length: entradas},
-        () => Array.from({length: ocultas}, RD84_ML_azar)
-    );
-
-    const B1 = new Array(ocultas).fill(0);
-
-    const W2 = Array.from(
-        {length: ocultas},
-        () => Array.from({length: salidas}, RD84_ML_azar)
-    );
-
-    const B2 = new Array(salidas).fill(0);
-
-    return {
-        version: RD84_ML_VERSION,
-        W1, B1, W2, B2,
-        entrenado: false,
-        fecha: null
-    };
-}
-
-function RD84_ML_PREDECIR(modelo, entrada) {
-    const ocultas = modelo.B1.map((b,j) => {
-        let suma = b;
-
-        for (let i = 0; i < entrada.length; i++) {
-            suma += entrada[i] * modelo.W1[i][j];
-        }
-
-        return Math.tanh(suma);
-    });
-
-    const logits = modelo.B2.map((b,k) => {
-        let suma = b;
-
-        for (let j = 0; j < ocultas.length; j++) {
-            suma += ocultas[j] * modelo.W2[j][k];
-        }
-
-        return suma;
-    });
-
-    return [0,1,2,3].map(pos =>
-        RD84_ML_softmax(logits.slice(pos * 10, pos * 10 + 10))
-    );
-}
-
-function RD84_ML_EJEMPLOS(historial) {
-    const ejemplos = [];
-
-    for (const provincia of RD84_PROVINCIAS) {
-        const lista = RD84_ML_ordenar(
-            historial.filter(r => r.provincia === provincia)
-        );
-
-        for (let i = 3; i < lista.length; i++) {
-            const anteriores = lista.slice(i - 3, i);
-            const actual = lista[i];
-
-            ejemplos.push({
-                entrada: RD84_ML_ENTRADA(
-                    anteriores,
-                    provincia,
-                    actual.turno
-                ),
-                objetivo: actual.numero,
-                fecha: actual.fecha,
-                provincia,
-                turno: actual.turno
-            });
-        }
-    }
-
-    return ejemplos;
-}
-
-function RD84_ML_ENTRENAR_EPOCA(modelo, ejemplos, tasa = 0.018) {
-    let perdida = 0;
-
-    for (const ejemplo of ejemplos) {
-        const x = ejemplo.entrada;
-        const objetivo = ejemplo.objetivo;
-
-        const h = modelo.B1.map((b,j) => {
-            let suma = b;
-
-            for (let i = 0; i < x.length; i++) {
-                suma += x[i] * modelo.W1[i][j];
-            }
-
-            return Math.tanh(suma);
-        });
-
-        const logits = modelo.B2.map((b,k) => {
-            let suma = b;
-
-            for (let j = 0; j < h.length; j++) {
-                suma += h[j] * modelo.W2[j][k];
-            }
-
-            return suma;
-        });
-
-        const probabilidades = [0,1,2,3].map(pos =>
-            RD84_ML_softmax(logits.slice(pos * 10, pos * 10 + 10))
-        );
-
-        const errorSalida = new Array(40).fill(0);
-
-        for (let pos = 0; pos < 4; pos++) {
-            const real = Number(objetivo[pos]);
-            const probs = probabilidades[pos];
-
-            perdida -= Math.log(Math.max(1e-9, probs[real]));
-
-            for (let d = 0; d < 10; d++) {
-                errorSalida[pos * 10 + d] =
-                    probs[d] - (d === real ? 1 : 0);
-            }
-        }
-
-        const errorOculto = new Array(h.length).fill(0);
-
-        for (let j = 0; j < h.length; j++) {
-            for (let k = 0; k < 40; k++) {
-                errorOculto[j] +=
-                    errorSalida[k] * modelo.W2[j][k];
-            }
-        }
-
-        for (let j = 0; j < h.length; j++) {
-            for (let k = 0; k < 40; k++) {
-                modelo.W2[j][k] -=
-                    tasa * h[j] * errorSalida[k];
-            }
-        }
-
-        for (let k = 0; k < 40; k++) {
-            modelo.B2[k] -= tasa * errorSalida[k];
-        }
-
-        for (let i = 0; i < x.length; i++) {
-            for (let j = 0; j < h.length; j++) {
-                const gradiente =
-                    errorOculto[j] * (1 - h[j] * h[j]);
-
-                modelo.W1[i][j] -=
-                    tasa * x[i] * gradiente;
-            }
-        }
-
-        for (let j = 0; j < h.length; j++) {
-            modelo.B1[j] -= tasa *
-                errorOculto[j] * (1 - h[j] * h[j]);
-        }
-    }
-
-    return perdida / Math.max(1, ejemplos.length);
-}
-
-async function RD84_ML_GUARDAR_MODELO(modelo) {
-    await RD84_abrirBase();
-
-    await RD84_guardar("aprendizaje", {
-        tipo: "MODELO_NEURONAL_RD84",
-        version: modelo.version,
-        modelo,
-        fechaEntrenamiento: new Date().toISOString()
-    });
-}
-
-async function RD84_ML_CARGAR_MODELO() {
-    await RD84_abrirBase();
-
-    const registros = await RD84_leer("aprendizaje");
-
-    const ultimo = registros
-        .filter(x => x.tipo === "MODELO_NEURONAL_RD84")
-        .slice(-1)[0];
-
-    if (!ultimo || !ultimo.modelo) return null;
-
-    return ultimo.modelo;
-}
-
-/* Entrenamiento con separación cronológica:
-   80% para entrenar y 20% para evaluar.
-   Después vuelve a entrenar con todo el histórico. */
-
-async function RD84_ML_ENTRENAR() {
-    if (RD84_ML_OCUPADO) {
-        throw new Error("El entrenamiento ya está en marcha.");
-    }
-
-    RD84_ML_OCUPADO = true;
-
-    try {
-        const bruto = await RD84_leerHistorialApp();
-        const limpio = RD84_ML_LIMPIAR(bruto);
-
-        const ejemplos = RD84_ML_EJEMPLOS(limpio.registros);
-
-        if (ejemplos.length < 100) {
-            throw new Error(
-                "No hay suficientes sucesiones válidas para entrenar."
-            );
-        }
-
-        const corte = Math.floor(ejemplos.length * 0.8);
-        const entrenamiento = ejemplos.slice(0, corte);
-        const prueba = ejemplos.slice(corte);
-
-        let modeloPrueba = RD84_ML_CREAR_MODELO();
-
-        const perdidas = [];
-
-        for (let epoca = 0; epoca < 3; epoca++) {
-            perdidas.push(
-                RD84_ML_ENTRENAR_EPOCA(
-                    modeloPrueba,
-                    entrenamiento,
-                    0.012
-                )
-            );
-        }
-
-        let exactos = 0;
-        let ambos = 0;
-        let ternos = 0;
-
-        for (const ejemplo of prueba) {
-            const salida = RD84_ML_PREDECIR(
-                modeloPrueba,
-                ejemplo.entrada
-            );
-
-            const numero = salida.map(p =>
-                p.indexOf(Math.max(...p))
-            ).join("");
-
-            if (numero === ejemplo.objetivo) exactos++;
-            if (numero.slice(-2) === ejemplo.objetivo.slice(-2)) ambos++;
-            if (numero.slice(-3) === ejemplo.objetivo.slice(-3)) ternos++;
-        }
-
-        const modeloFinal = RD84_ML_CREAR_MODELO();
-
-        for (let epoca = 0; epoca < 3; epoca++) {
-            RD84_ML_ENTRENAR_EPOCA(
-                modeloFinal,
-                ejemplos,
-                0.012
-            );
-        }
-
-        modeloFinal.entrenado = true;
-        modeloFinal.fecha = new Date().toISOString();
-        modeloFinal.registros = limpio.registros.length;
-        modeloFinal.ejemplos = ejemplos.length;
-
-        RD84_ML_MODELO = modeloFinal;
-
-        await RD84_ML_GUARDAR_MODELO(modeloFinal);
-
-        RD84_ML_INFORME = {
-            estado: "ENTRENAMIENTO COMPLETADO",
-            registrosOriginales: bruto.length,
-            registrosValidos: limpio.registros.length,
-            duplicados: limpio.duplicados,
-            clavesAmbiguasExcluidas: limpio.ambiguos,
-            ejemplos: ejemplos.length,
-            ejemplosEntrenamiento: entrenamiento.length,
-            ejemplosPrueba: prueba.length,
-            aciertosExactos: exactos,
-            aciertosTerno: ternos,
-            aciertosAmbos: ambos,
-            perdidaPorEpoca: perdidas,
-            aclaracion:
-                "Evaluación cronológica de referencia. No representa una garantía de acierto."
-        };
-
-        return RD84_ML_INFORME;
-
-    } finally {
-        RD84_ML_OCUPADO = false;
-    }
-             }
-
-    
-   /* =========================================================
-   BLOQUE 8 — PREDICCIÓN NEURONAL
-========================================================= */
-
-function RD84_ML_RANKING(modelo, entrada) {
-    const probabilidades = RD84_ML_PREDECIR(modelo, entrada);
-    const ranking = [];
-
-    for (let a = 0; a < 10; a++) {
-        for (let b = 0; b < 10; b++) {
-            for (let c = 0; c < 10; c++) {
-                for (let d = 0; d < 10; d++) {
-                    const numero = `${a}${b}${c}${d}`;
-
-                    const puntos =
-                        probabilidades[0][a] *
-                        probabilidades[1][b] *
-                        probabilidades[2][c] *
-                        probabilidades[3][d];
-
-                    ranking.push({numero, puntos});
-                }
-            }
-        }
-    }
-
-    return ranking.sort((a,b) => b.puntos - a.puntos);
-}
-
-async function RD84_ML_GENERAR(provincia, turno, fechaObjetivo) {
-    provincia = RD84_normalizar(provincia);
-    turno = RD84_normalizar(turno);
-
-    if (!RD84_PROVINCIAS.includes(provincia)) {
-        throw new Error("Provincia no válida.");
-    }
-
-    if (!RD84_TURNOS.includes(turno)) {
-        throw new Error("Turno no válido.");
-    }
-
-    if (!RD84_ML_MODELO) {
-        RD84_ML_MODELO = await RD84_ML_CARGAR_MODELO();
-    }
-
-    if (!RD84_ML_MODELO) {
-        throw new Error("Primero tenés que entrenar el Robot.");
-    }
-
-    const historial = await RD84_leerHistorialApp();
-
-    const anteriores = RD84_ML_LIMPIAR(historial)
-        .registros
-        .filter(r =>
-            r.provincia === provincia &&
-            r.fecha < String(fechaObjetivo).slice(0,10)
-        );
-
-    if (anteriores.length < 3) {
-        throw new Error("Faltan resultados anteriores para esta provincia.");
-    }
-
-    const ultimos = anteriores.slice(-3);
-
-    const entrada = RD84_ML_ENTRADA(
-        ultimos,
-        provincia,
-        turno
-    );
-
-    const ranking = RD84_ML_RANKING(
-        RD84_ML_MODELO,
-        entrada
-    );
-
-    const principal = ranking[0];
-    const apoyo = ranking.find(x =>
-        x.numero !== principal.numero &&
-        x.numero.slice(-2) !== principal.numero.slice(-2)
-    ) || ranking[1];
-
-    const resultado = {
-        tipo: "PREDICCION_NEURONAL",
-        fechaObjetivo: String(fechaObjetivo).slice(0,10),
-        provincia,
-        turno,
-        principal: principal.numero,
-        apoyo: apoyo.numero,
-        registrosPrevios: anteriores.length,
-        modelo: RD84_ML_MODELO.version,
-        aclaracion:
-            "Son candidatos ordenados por el modelo; no son probabilidades reales de ganar."
+  }
+
+  async function conectar(){
+    await abrirDB();
+
+    const r=await leerHistorico();
+    cache=r.datos;
+
+    const info={
+      estado:"CONECTADO",
+      registrosOriginales:r.totalOriginal,
+      registrosValidos:cache.length,
+      registrosInvalidos:r.invalidos,
+      duplicadosIdenticos:r.duplicados,
+      clavesConflictivasExcluidas:r.conflictos,
+      provincias:PROVINCIAS.length,
+      turnos:TURNOS.length,
+      fuente:"V48 / historico / primera posición"
     };
 
-    await RD84_abrirBase();
-
-    await RD84_guardar("predicciones", {
-        tipoPrediccion: "NEURONAL",
-        ...resultado,
-        estado: "PENDIENTE"
+    await guardar("estado",{
+      tipo:"CONEXION_ROBOT_NUEVO",
+      ...info
     });
 
-    return resultado;
-    }
-
-   /* =========================================================
-   BLOQUE 9 — PANEL DE ENTRENAMIENTO
-========================================================= */
-
-(function RD84_ML_PANEL() {
-    function instalar() {
-        const panel = document.getElementById("RD84_PANEL_DIRECTOR");
-
-        if (!panel || panel.dataset.mlInstalado === "1") return;
-
-        panel.dataset.mlInstalado = "1";
-
-        const seccion = document.createElement("div");
-        seccion.className = "rd84-seccion";
-
-        seccion.innerHTML = `
-            <h3>🧠 ENTRENAMIENTO NEURONAL</h3>
-            <button id="RD84_ML_ENTRENAR" class="rd84-verde">
-                ENTRENAR CON HISTÓRICO
-            </button>
-            <button id="RD84_ML_INFORME" class="rd84-secundario">
-                VER INFORME DE ENTRENAMIENTO
-            </button>
-            <button id="RD84_ML_GENERAR" class="rd84-secundario">
-                GENERAR PRINCIPAL Y APOYO
-            </button>
-            <div id="RD84_ML_ESTADO" class="rd84-salida">
-                Modelo todavía sin entrenar.
-            </div>
-        `;
-
-        panel.appendChild(seccion);
-
-        const mostrar = datos => {
-            document.getElementById("RD84_ML_ESTADO").textContent =
-                typeof datos === "string"
-                    ? datos
-                    : JSON.stringify(datos, null, 2);
-        };
-
-        document.getElementById("RD84_ML_ENTRENAR").onclick = async function() {
-            this.disabled = true;
-            mostrar("Entrenando modelo neuronal. Esperá...");
-
-            try {
-                const informe = await RD84_ML_ENTRENAR();
-                mostrar(informe);
-            } catch(e) {
-                mostrar("ERROR: " + (e.message || e));
-            } finally {
-                this.disabled = false;
-            }
-        };
-
-        document.getElementById("RD84_ML_INFORME").onclick = function() {
-            mostrar(RD84_ML_INFORME || "Todavía no hay un entrenamiento realizado.");
-        };
-
-        document.getElementById("RD84_ML_GENERAR").onclick = async function() {
-            this.disabled = true;
-
-            try {
-                const provincia =
-                    document.getElementById("RD84_PROVINCIA")?.value ||
-                    "CORRIENTES";
-
-                const turno =
-                    document.getElementById("RD84_TURNO")?.value ||
-                    "PRIMERA";
-
-                const fecha =
-                    document.getElementById("RD84_FECHA_OBJETIVO")?.value ||
-                    RD84_fechaISOlocal();
-
-                const resultado = await RD84_ML_GENERAR(
-                    provincia,
-                    turno,
-                    fecha
-                );
-
-                mostrar(resultado);
-
-            } catch(e) {
-                mostrar("ERROR: " + (e.message || e));
-            } finally {
-                this.disabled = false;
-            }
-        };
-    }
-
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", instalar);
-    } else {
-        instalar();
-    }
-
-    const observador = new MutationObserver(instalar);
-    observador.observe(document.body, {
-        childList: true,
-        subtree: true
-    });
-})();
-
-
-/* =========================================================
-   EMI TESLA PRO — INDEX 88
-   BLOQUE 12 — AMBOS HISTÓRICOS AUTOMÁTICOS
-   Agregado al resultado original del Robot.
-========================================================= */
-
-(function RD84_AMBOS_HISTORICOS_AUTO(){
-
-    if (window.__RD84_AMBOS_HISTORICOS_AUTO__) return;
-    window.__RD84_AMBOS_HISTORICOS_AUTO__ = true;
-
-    const TURNOS = [
-        "PREVIA",
-        "PRIMERA",
-        "MATUTINA",
-        "VESPERTINA",
-        "NOCTURNA"
-    ];
-
-    function fechaNormal(valor) {
-        if (typeof RD84_ML_NORMALIZAR_FECHA === "function") {
-            return RD84_ML_NORMALIZAR_FECHA(valor);
-        }
-        return String(valor || "").slice(0,10);
-    }
-
-    function fechaDia(valor) {
-        const p = valor.split("-").map(Number);
-        return Date.UTC(p[0], p[1]-1, p[2]);
-    }
-
-    function turnoAnterior(turno) {
-        const i = TURNOS.indexOf(turno);
-        return i <= 0 ? "NOCTURNA" : TURNOS[i-1];
-    }
-
-    function esSucesionValida(a,b) {
-
-        if (a.turno === "NOCTURNA" && b.turno === "PREVIA") {
-            return fechaDia(b.fecha) - fechaDia(a.fecha) === 86400000;
-        }
-
-        return a.fecha === b.fecha &&
-               RD84_siguienteTurno(a.turno) === b.turno;
-    }
-
-    async function calcular(turnoObjetivo, fechaObjetivo) {
-
-        const historico = await RD84_leerHistorialApp();
-
-        const datos = historico.map(r => ({
-            fecha: fechaNormal(r.fecha),
-            provincia: RD84_normalizar(r.provincia),
-            turno: RD84_normalizar(r.turno),
-            numero: RD84_numero4(r.numero)
-        })).filter(r =>
-            r.fecha &&
-            RD84_PROVINCIAS.includes(r.provincia) &&
-            TURNOS.includes(r.turno) &&
-            /^\d{4}$/.test(r.numero)
-        );
-
-        const ordenTurno = Object.fromEntries(
-            TURNOS.map((t,i) => [t,i])
-        );
-
-        datos.sort((a,b) =>
-            a.provincia.localeCompare(b.provincia) ||
-            a.fecha.localeCompare(b.fecha) ||
-            ordenTurno[a.turno] - ordenTurno[b.turno]
-        );
-
-        const anteriorEsperado = turnoAnterior(turnoObjetivo);
-        const conteo = {};
-        let provinciasAnalizadas = 0;
-        let referenciasEncontradas = 0;
-
-        for (const provincia of RD84_PROVINCIAS) {
-
-            const lista = datos.filter(r =>
-                r.provincia === provincia
-            );
-
-            const anteriores = lista.filter(r => {
-                if (r.fecha < fechaObjetivo) return true;
-                if (r.fecha > fechaObjetivo) return false;
-
-                return ordenTurno[r.turno] <
-                       ordenTurno[turnoObjetivo];
-            });
-
-            const referencia = anteriores[anteriores.length-1];
-
-            if (!referencia) continue;
-            if (referencia.turno !== anteriorEsperado) continue;
-
-            provinciasAnalizadas++;
-            referenciasEncontradas++;
-
-            const ambosDisparador = referencia.numero.slice(-2);
-
-            for (let i=0; i<lista.length-1; i++) {
-
-                const a = lista[i];
-                const b = lista[i+1];
-
-                if (a.turno !== anteriorEsperado) continue;
-                if (b.turno !== turnoObjetivo) continue;
-                if (!esSucesionValida(a,b)) continue;
-
-                if (a.numero.slice(-2) !== ambosDisparador) continue;
-
-                const ambosSiguiente = b.numero.slice(-2);
-
-                if (!conteo[ambosSiguiente]) {
-                    conteo[ambosSiguiente] = {
-                        ambos: ambosSiguiente,
-                        veces: 0,
-                        provincias: {}
-                    };
-                }
-
-                conteo[ambosSiguiente].veces++;
-
-                conteo[ambosSiguiente].provincias[provincia] =
-                    (conteo[ambosSiguiente].provincias[provincia] || 0) + 1;
-            }
-        }
-
-        const ranking = Object.values(conteo).sort((a,b) =>
-            b.veces-a.veces ||
-            a.ambos.localeCompare(b.ambos)
-        );
-
-        return {
-            turno: turnoObjetivo,
-            disparador: anteriorEsperado,
-            provinciasAnalizadas,
-            principal: ranking[0] || null,
-            apoyo: ranking.find(x =>
-                !ranking[0] || x.ambos !== ranking[0].ambos
-            ) || null,
-            ranking: ranking.slice(0,10),
-            metodo: "Sucesiones históricas del turno anterior"
-        };
-    }
-
-    // Mantener el generador original y agregar el análisis.
-    const original = window.RD84_generarPrediccionGlobal;
-
-    if (typeof original !== "function") {
-        console.error("RD84: no se encontró el generador original.");
-        return;
-    }
-
-    window.RD84_generarPrediccionGlobal = async function(
-        turno,
-        fechaObjetivo
-    ) {
-
-        const resultado = await original.apply(this, arguments);
-
-        if (!resultado || !resultado.ok) return resultado;
-
-        try {
-
-            const historico = await calcular(
-                RD84_normalizar(turno),
-                fechaNormal(fechaObjetivo)
-            );
-
-            resultado.prediccion.ambosHistorico = historico;
-
-            const salida = document.getElementById("RD84_AMBOS_AUTO");
-
-            if (salida) {
-
-                const p = historico.principal;
-                const a = historico.apoyo;
-
-                salida.textContent =
-                    "AMBOS HISTÓRICOS\n\n" +
-                    "PRINCIPAL: " +
-                    (p ? p.ambos + " — " + p.veces + " veces" : "Sin coincidencias") +
-                    "\n\nAPOYO: " +
-                    (a ? a.ambos + " — " + a.veces + " veces" : "Sin coincidencias") +
-                    "\n\nProvincias analizadas: " +
-                    historico.provinciasAnalizadas +
-                    "\nTurno anterior: " + historico.disparador;
-            }
-
-        } catch(e) {
-            console.error("Error ambos históricos:", e);
-        }
-
-        return resultado;
-    };
-
-    // Agregar una línea de resultado dentro del panel existente.
-    function instalarSalida() {
-
-        const originalSalida = document.getElementById("RD84_SALIDA");
-
-        if (!originalSalida ||
-            document.getElementById("RD84_AMBOS_AUTO")) return;
-
-        const caja = document.createElement("div");
-
-        caja.id = "RD84_AMBOS_AUTO";
-
-        caja.style.cssText = `
-            margin-top:12px;
-            padding:13px;
-            border:1px solid #047857;
-            border-radius:9px;
-            background:#052e24;
-            color:#ffffff;
-            font-weight:bold;
-            white-space:pre-wrap;
-            line-height:1.7;
-        `;
-
-        caja.textContent = "AMBOS HISTÓRICOS\nSe calcularán al generar el Robot.";
-
-        originalSalida.insertAdjacentElement("afterend", caja);
-    }
-
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", instalarSalida);
-    } else {
-        instalarSalida();
-    }
-
-    const observador = new MutationObserver(instalarSalida);
-
-    observador.observe(document.body, {
-        childList: true,
-        subtree: true
+    ultimoInforme=info;
+
+    return {...info,conflictos:r.detalleConflictos};
+  }
+
+  async function generar(turno,fecha){
+    if(!db)await abrirDB();
+    if(!cache.length) await conectar();
+
+    turno=normalizarTexto(turno);
+    fecha=fechaISO(fecha);
+
+    if(!TURNOS.includes(turno)||!fecha)
+      throw new Error("Fecha o turno inválido.");
+
+    const p=generarDesde(cache,fecha,turno);
+
+    if(!p.principal||!p.apoyo)
+      throw new Error("No hay dos ambos históricos válidos para generar. Cargá más histórico.");
+
+    const id=await guardar("predicciones",{
+      version:"RD_NUEVO_V1",
+      fechaObjetivo:fecha,
+      turno,
+      principal:p.principal,
+      apoyo:p.apoyo,
+      ranking:p.ranking,
+      registrosEntrenamiento:p.registrosEntrenamiento,
+      estado:"PENDIENTE",
+      metodo:"SUCESIONES + FRECUENCIA POR TURNO"
     });
 
-    console.info("RD84 — Ambos históricos automáticos instalado.");
-
-})();
-    
+    return {...p,idPrediccion:id};
+      }  
 //////////////////////////////////////////////////////////////
 // FIN DEL BLOQUE
 //////////////////////////////////////////////////////////////

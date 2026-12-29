@@ -17580,9 +17580,345 @@ CORR_estado(
 
 })(); // CIERRE DEL ROBOT DIRECTOR
 
-//////////////////////////////////////////////////////////////
-// FIN DEL ROBOT DIRECTOR
-//////////////////////////////////////////////////////////////
+  async function backtest(){
+    if(!db) await abrirDB();
+    if(!cache.length) await conectar();
+
+    const fechas=[...new Set(cache.map(r=>r.fecha))].sort();
+
+    if(fechas.length<30){
+      throw new Error(
+        `Hay ${fechas.length} fechas distintas; se necesitan al menos 30.`
+      );
+    }
+
+    const corte=Math.max(1,Math.floor(fechas.length*0.8));
+    const fechasPrueba=fechas.slice(corte);
+
+    let evaluados=0,principal=0,alguno=0,apoyo=0;
+    const detalle=[];
+
+    for(const fecha of fechasPrueba){
+      for(const turno of TURNOS){
+
+        const resultados=cache.filter(
+          r=>r.fecha===fecha && r.turno===turno
+        );
+
+        if(!resultados.length) continue;
+
+        const entrenamiento=cache.filter(
+          r=>r.fecha<fecha ||
+          (r.fecha===fecha && ORDEN[r.turno]<ORDEN[turno])
+        );
+
+        if(entrenamiento.length<100) continue;
+
+        const pred=generarDesde(entrenamiento,fecha,turno);
+
+        if(!pred.principal || !pred.apoyo) continue;
+
+        const reales=resultados.map(r=>ambos(r.numero));
+
+        const hp=reales.includes(pred.principal);
+        const ha=reales.includes(pred.apoyo);
+
+        evaluados++;
+
+        if(hp) principal++;
+        if(ha) apoyo++;
+        if(hp||ha) alguno++;
+
+        detalle.push({
+          fecha,
+          turno,
+          principal:pred.principal,
+          apoyo:pred.apoyo,
+          reales,
+          repetidosPrincipal:hp,
+          repetidosApoyo:ha
+        });
+      }
+    }
+
+    const informe={
+      version:"RD_NUEVO_V1",
+      tipo:"BACKTEST WALK-FORWARD CRONOLOGICO",
+      fechasHistoricas:fechas.length,
+      desde:fechasPrueba[0],
+      hasta:fechasPrueba[fechasPrueba.length-1],
+      eventosEvaluados:evaluados,
+      aciertosPrincipal:principal,
+      aciertosApoyo:apoyo,
+      vecesAlMenosUno:alguno,
+      porcentajePrincipal:evaluados?
+        +(100*principal/evaluados).toFixed(2):0,
+      porcentajeApoyo:evaluados?
+        +(100*apoyo/evaluados).toFixed(2):0,
+      porcentajeAlMenosUno:evaluados?
+        +(100*alguno/evaluados).toFixed(2):0,
+      nota:"Prueba cronológica con datos anteriores al sorteo evaluado. No garantiza resultados futuros.",
+      detalle:detalle.slice(-80)
+    };
+
+    await guardar("evaluaciones",informe);
+    ultimoInforme=informe;
+    return informe;
+  }
+
+  async function historialPredicciones(){
+    if(!db) await abrirDB();
+    return (await leer("predicciones")).slice(-40).reverse();
+  }
+
+  async function estado(){
+    if(!db) await abrirDB();
+    if(!cache.length) await conectar();
+
+    const p=await leer("predicciones");
+    const e=await leer("evaluaciones");
+
+    return {
+      registrosHistoricos:cache.length,
+      prediccionesGuardadas:p.length,
+      pruebasBacktest:e.length,
+      ultimoBacktest:e.slice(-1)[0]||null
+    };
+       }
+
+      function instalarPanel(){
+
+    if(!document.body ||
+       document.getElementById("RD_NUEVO_PANEL")) return;
+
+    const st=document.createElement("style");
+
+    st.textContent=`
+      #RD_NUEVO_PANEL{
+        margin:20px auto;
+        padding:16px;
+        max-width:900px;
+        background:#111827;
+        color:#f8fafc;
+        border:1px solid #334155;
+        border-radius:14px;
+        font-family:Arial,sans-serif;
+      }
+      #RD_NUEVO_PANEL h2{
+        text-align:center;
+        margin:0 0 8px;
+      }
+      #RD_NUEVO_PANEL .sub{
+        color:#94a3b8;
+        text-align:center;
+        font-size:13px;
+        margin-bottom:12px;
+      }
+      #RD_NUEVO_PANEL button,
+      #RD_NUEVO_PANEL input,
+      #RD_NUEVO_PANEL select{
+        box-sizing:border-box;
+        width:100%;
+        padding:11px;
+        margin:6px 0;
+        border-radius:8px;
+        border:1px solid #475569;
+        background:#1e293b;
+        color:#f8fafc;
+      }
+      #RD_NUEVO_PANEL button{
+        background:#2563eb;
+        font-weight:bold;
+        cursor:pointer;
+      }
+      #RD_NUEVO_PANEL button.sec{
+        background:#475569;
+      }
+      #RD_NUEVO_PANEL .estado{
+        color:#facc15;
+        text-align:center;
+        margin:10px 0;
+      }
+      #RD_NUEVO_PANEL pre{
+        white-space:pre-wrap;
+        overflow-wrap:anywhere;
+        background:#020617;
+        padding:12px;
+        border-radius:8px;
+        font-size:13px;
+        line-height:1.45;
+      }
+    `;
+
+    document.head.appendChild(st);
+
+    const panel=document.createElement("section");
+    panel.id="RD_NUEVO_PANEL";
+
+    panel.innerHTML=`
+      <h2>🤖 ROBOT DIRECTOR — V1 NUEVO</h2>
+
+      <div class="sub">
+        Siete provincias · primera posición · principal + apoyo · sin Tesla
+      </div>
+
+      <div id="RD_NUEVO_ESTADO" class="estado">
+        Sin conectar
+      </div>
+
+      <button id="RD_NUEVO_CONECTAR">
+        CONECTAR Y REVISAR HISTÓRICO
+      </button>
+
+      <label>Turno a predecir</label>
+
+      <select id="RD_NUEVO_TURNO">
+        ${TURNOS.map(t=>`<option value="${t}">${t}</option>`).join("")}
+      </select>
+
+      <label>Fecha objetivo</label>
+
+      <input id="RD_NUEVO_FECHA" type="date">
+
+      <button id="RD_NUEVO_GENERAR">
+        GENERAR PRINCIPAL Y APOYO
+      </button>
+
+      <button id="RD_NUEVO_BACKTEST" class="sec">
+        PROBAR EFECTIVIDAD CON HISTÓRICO
+      </button>
+
+      <button id="RD_NUEVO_ESTADISTICAS" class="sec">
+        VER ESTADO DEL ROBOT
+      </button>
+
+      <button id="RD_NUEVO_HISTORIAL" class="sec">
+        VER PREDICCIONES GUARDADAS
+      </button>
+
+      <pre id="RD_NUEVO_SALIDA">
+Esperando conexión...
+      </pre>
+    `;
+
+    document.body.appendChild(panel);
+
+    const $=id=>panel.querySelector("#"+id);
+
+    const salida=$("RD_NUEVO_SALIDA");
+    const estadoLabel=$("RD_NUEVO_ESTADO");
+
+    $("RD_NUEVO_FECHA").value=fechaHoy();
+
+    const mostrar=x=>{
+      salida.textContent=
+        typeof x==="string"
+        ? x
+        : JSON.stringify(x,null,2);
+    };
+
+    async function accion(btn,fn){
+      btn.disabled=true;
+
+      try{
+        const r=await fn();
+        mostrar(r);
+      }catch(e){
+        console.error("RD NUEVO",e);
+        mostrar("ERROR: "+(e.message||e));
+      }finally{
+        btn.disabled=false;
+      }
+    }
+
+    $("RD_NUEVO_CONECTAR").onclick=function(){
+      accion(this,async()=>{
+        const r=await conectar();
+
+        estadoLabel.textContent=
+          `CONECTADO · ${r.registrosValidos} registros válidos`;
+
+        return r;
+      });
+    };
+
+    $("RD_NUEVO_GENERAR").onclick=function(){
+      accion(this,async()=>{
+        const r=await generar(
+          $("RD_NUEVO_TURNO").value,
+          $("RD_NUEVO_FECHA").value
+        );
+
+        estadoLabel.textContent=
+          "PREDICCIÓN GUARDADA · PENDIENTE DE RESULTADO";
+
+        return r;
+      });
+    };
+
+    $("RD_NUEVO_BACKTEST").onclick=function(){
+      accion(this,async()=>{
+        estadoLabel.textContent=
+          "Ejecutando prueba cronológica...";
+
+        return await backtest();
+      });
+    };
+
+    $("RD_NUEVO_ESTADISTICAS").onclick=function(){
+      accion(this,async()=>await estado());
+    };
+
+    $("RD_NUEVO_HISTORIAL").onclick=function(){
+      accion(this,historialPredicciones);
+    };
+            }
+      // CONEXIÓN DEL ROBOT CON LA APLICACIÓN
+
+  window.RD_NUEVO={
+    conectar,
+    generar,
+    backtest,
+    estado,
+    historialPredicciones,
+    leerHistorico
+  };
+
+  window.RD84_iniciar=conectar;
+
+  window.RD84_leerHistorialApp=async()=>{
+    if(!cache.length) await conectar();
+    return cache.slice();
+  };
+
+  window.RD84_generarPrediccionGlobal=
+    async(turno,fecha)=>({
+      ok:true,
+      prediccion:await generar(turno,fecha)
+    });
+
+  window.RD84_estadoRobot=estado;
+
+  window.RD84_auditarPredicciones=async()=>({
+    ok:false,
+    mensaje:"Usá el botón de backtest cronológico."
+  });
+
+  if(document.readyState==="loading"){
+    document.addEventListener(
+      "DOMContentLoaded",
+      instalarPanel,
+      {once:true}
+    );
+  }else{
+    instalarPanel();
+  }
+
+  console.info(
+    "ROBOT DIRECTOR NUEVO V1 instalado."
+  );
+
+})();
 
 </script>
 

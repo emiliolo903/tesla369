@@ -20700,6 +20700,250 @@ async function RD84_ML_GENERAR(provincia, turno, fechaObjetivo) {
     });
 })();
 
+
+/* =========================================================
+   EMI TESLA PRO — INDEX 88
+   BLOQUE 12 — AMBOS HISTÓRICOS AUTOMÁTICOS
+   Agregado al resultado original del Robot.
+========================================================= */
+
+(function RD84_AMBOS_HISTORICOS_AUTO(){
+
+    if (window.__RD84_AMBOS_HISTORICOS_AUTO__) return;
+    window.__RD84_AMBOS_HISTORICOS_AUTO__ = true;
+
+    const TURNOS = [
+        "PREVIA",
+        "PRIMERA",
+        "MATUTINA",
+        "VESPERTINA",
+        "NOCTURNA"
+    ];
+
+    function fechaNormal(valor) {
+        if (typeof RD84_ML_NORMALIZAR_FECHA === "function") {
+            return RD84_ML_NORMALIZAR_FECHA(valor);
+        }
+        return String(valor || "").slice(0,10);
+    }
+
+    function fechaDia(valor) {
+        const p = valor.split("-").map(Number);
+        return Date.UTC(p[0], p[1]-1, p[2]);
+    }
+
+    function turnoAnterior(turno) {
+        const i = TURNOS.indexOf(turno);
+        return i <= 0 ? "NOCTURNA" : TURNOS[i-1];
+    }
+
+    function esSucesionValida(a,b) {
+
+        if (a.turno === "NOCTURNA" && b.turno === "PREVIA") {
+            return fechaDia(b.fecha) - fechaDia(a.fecha) === 86400000;
+        }
+
+        return a.fecha === b.fecha &&
+               RD84_siguienteTurno(a.turno) === b.turno;
+    }
+
+    async function calcular(turnoObjetivo, fechaObjetivo) {
+
+        const historico = await RD84_leerHistorialApp();
+
+        const datos = historico.map(r => ({
+            fecha: fechaNormal(r.fecha),
+            provincia: RD84_normalizar(r.provincia),
+            turno: RD84_normalizar(r.turno),
+            numero: RD84_numero4(r.numero)
+        })).filter(r =>
+            r.fecha &&
+            RD84_PROVINCIAS.includes(r.provincia) &&
+            TURNOS.includes(r.turno) &&
+            /^\d{4}$/.test(r.numero)
+        );
+
+        const ordenTurno = Object.fromEntries(
+            TURNOS.map((t,i) => [t,i])
+        );
+
+        datos.sort((a,b) =>
+            a.provincia.localeCompare(b.provincia) ||
+            a.fecha.localeCompare(b.fecha) ||
+            ordenTurno[a.turno] - ordenTurno[b.turno]
+        );
+
+        const anteriorEsperado = turnoAnterior(turnoObjetivo);
+        const conteo = {};
+        let provinciasAnalizadas = 0;
+        let referenciasEncontradas = 0;
+
+        for (const provincia of RD84_PROVINCIAS) {
+
+            const lista = datos.filter(r =>
+                r.provincia === provincia
+            );
+
+            const anteriores = lista.filter(r => {
+                if (r.fecha < fechaObjetivo) return true;
+                if (r.fecha > fechaObjetivo) return false;
+
+                return ordenTurno[r.turno] <
+                       ordenTurno[turnoObjetivo];
+            });
+
+            const referencia = anteriores[anteriores.length-1];
+
+            if (!referencia) continue;
+            if (referencia.turno !== anteriorEsperado) continue;
+
+            provinciasAnalizadas++;
+            referenciasEncontradas++;
+
+            const ambosDisparador = referencia.numero.slice(-2);
+
+            for (let i=0; i<lista.length-1; i++) {
+
+                const a = lista[i];
+                const b = lista[i+1];
+
+                if (a.turno !== anteriorEsperado) continue;
+                if (b.turno !== turnoObjetivo) continue;
+                if (!esSucesionValida(a,b)) continue;
+
+                if (a.numero.slice(-2) !== ambosDisparador) continue;
+
+                const ambosSiguiente = b.numero.slice(-2);
+
+                if (!conteo[ambosSiguiente]) {
+                    conteo[ambosSiguiente] = {
+                        ambos: ambosSiguiente,
+                        veces: 0,
+                        provincias: {}
+                    };
+                }
+
+                conteo[ambosSiguiente].veces++;
+
+                conteo[ambosSiguiente].provincias[provincia] =
+                    (conteo[ambosSiguiente].provincias[provincia] || 0) + 1;
+            }
+        }
+
+        const ranking = Object.values(conteo).sort((a,b) =>
+            b.veces-a.veces ||
+            a.ambos.localeCompare(b.ambos)
+        );
+
+        return {
+            turno: turnoObjetivo,
+            disparador: anteriorEsperado,
+            provinciasAnalizadas,
+            principal: ranking[0] || null,
+            apoyo: ranking.find(x =>
+                !ranking[0] || x.ambos !== ranking[0].ambos
+            ) || null,
+            ranking: ranking.slice(0,10),
+            metodo: "Sucesiones históricas del turno anterior"
+        };
+    }
+
+    // Mantener el generador original y agregar el análisis.
+    const original = window.RD84_generarPrediccionGlobal;
+
+    if (typeof original !== "function") {
+        console.error("RD84: no se encontró el generador original.");
+        return;
+    }
+
+    window.RD84_generarPrediccionGlobal = async function(
+        turno,
+        fechaObjetivo
+    ) {
+
+        const resultado = await original.apply(this, arguments);
+
+        if (!resultado || !resultado.ok) return resultado;
+
+        try {
+
+            const historico = await calcular(
+                RD84_normalizar(turno),
+                fechaNormal(fechaObjetivo)
+            );
+
+            resultado.prediccion.ambosHistorico = historico;
+
+            const salida = document.getElementById("RD84_AMBOS_AUTO");
+
+            if (salida) {
+
+                const p = historico.principal;
+                const a = historico.apoyo;
+
+                salida.textContent =
+                    "AMBOS HISTÓRICOS\n\n" +
+                    "PRINCIPAL: " +
+                    (p ? p.ambos + " — " + p.veces + " veces" : "Sin coincidencias") +
+                    "\n\nAPOYO: " +
+                    (a ? a.ambos + " — " + a.veces + " veces" : "Sin coincidencias") +
+                    "\n\nProvincias analizadas: " +
+                    historico.provinciasAnalizadas +
+                    "\nTurno anterior: " + historico.disparador;
+            }
+
+        } catch(e) {
+            console.error("Error ambos históricos:", e);
+        }
+
+        return resultado;
+    };
+
+    // Agregar una línea de resultado dentro del panel existente.
+    function instalarSalida() {
+
+        const originalSalida = document.getElementById("RD84_SALIDA");
+
+        if (!originalSalida ||
+            document.getElementById("RD84_AMBOS_AUTO")) return;
+
+        const caja = document.createElement("div");
+
+        caja.id = "RD84_AMBOS_AUTO";
+
+        caja.style.cssText = `
+            margin-top:12px;
+            padding:13px;
+            border:1px solid #047857;
+            border-radius:9px;
+            background:#052e24;
+            color:#ffffff;
+            font-weight:bold;
+            white-space:pre-wrap;
+            line-height:1.7;
+        `;
+
+        caja.textContent = "AMBOS HISTÓRICOS\nSe calcularán al generar el Robot.";
+
+        originalSalida.insertAdjacentElement("afterend", caja);
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", instalarSalida);
+    } else {
+        instalarSalida();
+    }
+
+    const observador = new MutationObserver(instalarSalida);
+
+    observador.observe(document.body, {
+        childList: true,
+        subtree: true
+    });
+
+    console.info("RD84 — Ambos históricos automáticos instalado.");
+
+})();
     
 //////////////////////////////////////////////////////////////
 // FIN DEL BLOQUE

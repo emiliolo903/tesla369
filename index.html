@@ -17299,1042 +17299,824 @@ CORR_estado(
 
 //////////////////////////////////////////////////////////////
 // FIN MÓDULO CORRENTINA
-//////////////////////////////////////////////////////////////   
-
-/* ============================================================
-   EMI TESLA PRO — ROBOT DIRECTOR NUEVO V1
-   INDEX 88 — REEMPLAZO COMPLETO DEL ROBOT ANTERIOR
-   - Lee exclusivamente historico de V48 (primera posicion)
-   - Siete provincias; no toca Correntina independiente
-   - Sin Tesla ni motores neuronales anteriores
-   - Principal + apoyo (ambos)
-   - Backtest cronologico sin mirar el futuro
-   ============================================================ */
-
-(function RD_NUEVO_INSTALAR(){
-  "use strict";
-  if (window.__RD_NUEVO_V1_INSTALADO__) return;
-  window.__RD_NUEVO_V1_INSTALADO__ = true;
-
-  const DB_NAME = "EMI_TESLA_ROBOT_DIRECTOR_V3";
-  const DB_VERSION = 1;
-  const PROVINCIAS = ["CORRIENTES","CIUDAD","BONAERENSE","SANTA FE","CORDOBA","ENTRE RIOS","CHACO"];
-  const TURNOS = ["PREVIA","PRIMERA","MATUTINA","VESPERTINA","NOCTURNA"];
-  const ORDEN = Object.fromEntries(TURNOS.map((t,i)=>[t,i]));
-  const SIGUIENTE = {PREVIA:"PRIMERA",PRIMERA:"MATUTINA",MATUTINA:"VESPERTINA",VESPERTINA:"NOCTURNA",NOCTURNA:"PREVIA"};
-  let db = null;
-  let cache = [];
-  let ultimoInforme = null;
-  let ocupado = false;
-
-  const normalizarTexto = v => String(v ?? "").trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
-  const numero4 = v => {
-    const x = String(v ?? "").replace(/\D/g,"");
-    return x ? x.slice(-4).padStart(4,"0") : "";
-  };
-  const ambos = v => numero4(v).slice(-2);
-
-  function fechaISO(v){
-    if (v instanceof Date && !isNaN(v)) return `${v.getFullYear()}-${String(v.getMonth()+1).padStart(2,"0")}-${String(v.getDate()).padStart(2,"0")}`;
-    const s = String(v ?? "").trim();
-    let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-    if (m) return `${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`;
-    m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
-    if (m){ let y = Number(m[3]); if(y<100) y += y<70?2000:1900; return `${y}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`; }
-    m = s.match(/^(\d{4})(\d{2})(\d{2})$/);
-    if(m) return `${m[1]}-${m[2]}-${m[3]}`;
-    return "";
-  }
-
-  const fechaHoy = () => {
-    const d=new Date();
-    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
-  };
-
-  const clave = r => `${r.fecha}|${r.turno}|${r.provincia}`;
-
-  const ordenar = a => [...a].sort((x,y)=>
-    x.fecha.localeCompare(y.fecha) ||
-    (ORDEN[x.turno]??99)-(ORDEN[y.turno]??99) ||
-    x.provincia.localeCompare(y.provincia)
-  );
-
-  function abrirDB(){
-    return new Promise((resolve,reject)=>{
-      const q=indexedDB.open(DB_NAME,DB_VERSION);
-
-      q.onupgradeneeded=()=>{
-        const d=q.result;
-        ["estado","predicciones","evaluaciones","aprendizaje","diagnosticos"].forEach(n=>{
-          if(!d.objectStoreNames.contains(n))
-            d.createObjectStore(n,{keyPath:"id",autoIncrement:true});
-        });
-      };
-
-      q.onsuccess=()=>{
-        db=q.result;
-        resolve(db);
-      };
-
-      q.onerror=()=>reject(q.error || new Error("No se pudo abrir la memoria del Robot"));
-    });
-  }
-
-  function guardar(store,obj){
-    return new Promise((resolve,reject)=>{
-      if(!db){
-        reject(new Error("Memoria del Robot no abierta"));
-        return;
-      }
-
-      const tx=db.transaction(store,"readwrite");
-      const q=tx.objectStore(store).add({
-        ...obj,
-        fechaRegistro:new Date().toISOString()
-      });
-
-      q.onsuccess=()=>resolve(q.result);
-      q.onerror=()=>reject(q.error);
-    });
-  }
-
-  function leer(store){
-    return new Promise((resolve,reject)=>{
-      if(!db){
-        reject(new Error("Memoria del Robot no abierta"));
-        return;
-      }
-
-      const q=db.transaction(store,"readonly").objectStore(store).getAll();
-      q.onsuccess=()=>resolve(q.result||[]);
-      q.onerror=()=>reject(q.error);
-    });
-  }
-
-  async function leerHistorico(){
-    if(typeof abrirBaseV48!=="function" ||
-       typeof leerV48!=="function" ||
-       typeof STORES_V48==="undefined"){
-      throw new Error("No está disponible la base histórica V48. No se modificó ninguna base.");
-    }
-
-    await abrirBaseV48();
-    const raw=await leerV48(STORES_V48.historico);
-    const validos=[];
-    const invalidos=[];
-
-    for(const d of (raw||[])){
-      const r={
-        fecha:fechaISO(d.fecha),
-        turno:normalizarTexto(d.turno),
-        provincia:normalizarTexto(d.provincia),
-        numero:numero4(d.numero)
-      };
-
-      if(!r.fecha ||
-         !TURNOS.includes(r.turno) ||
-         !PROVINCIAS.includes(r.provincia) ||
-         r.numero.length!==4){
-        invalidos.push(d);
-        continue;
-      }
-
-      validos.push(r);
-    }
-
-    // Duplicados idénticos se consolidan.
-    // Claves con resultados distintos se excluyen y se informan.
-    const grupos=new Map();
-
-    for(const r of validos){
-      const k=clave(r);
-      if(!grupos.has(k)) grupos.set(k,[]);
-      grupos.get(k).push(r);
-    }
-
-    const limpios=[];
-    const conflictos=[];
-    let duplicados=0;
-
-    for(const [k,arr] of grupos){
-      const unicos=[...new Set(arr.map(x=>x.numero))];
-
-      if(unicos.length>1){
-        conflictos.push({clave:k,numeros:unicos});
-        continue;
-      }
-
-      limpios.push(arr[0]);
-      duplicados += arr.length-1;
-    }
-
-    return {
-      datos:ordenar(limpios),
-      totalOriginal:(raw||[]).length,
-      totalValidos:validos.length,
-      invalidos:invalidos.length,
-      duplicados,
-      conflictos:conflictos.length,
-      detalleConflictos:conflictos.slice(0,20)
-    };
-  }
-
-  function siguienteTurno(t){
-    return SIGUIENTE[t]||null;
-        }
-  function obtenerContextos(hist,fecha,turno){
-    const prevTurno = turno==="PREVIA"
-      ? "NOCTURNA"
-      : TURNOS[ORDEN[turno]-1];
-
-    const previos=hist.filter(r=>
-      r.fecha<fecha ||
-      (r.fecha===fecha && ORDEN[r.turno]<ORDEN[turno])
-    );
-
-    const porProvincia=new Map();
-
-    for(const r of previos){
-      if(r.turno!==prevTurno) continue;
-
-      const anterior=porProvincia.get(r.provincia);
-
-      if(!anterior || r.fecha>anterior.fecha)
-        porProvincia.set(r.provincia,r);
-    }
-
-    return [...porProvincia.values()];
-  }
-
-  function puntuar(hist,fecha,turno){
-    const contexts=obtenerContextos(hist,fecha,turno);
-    const score=new Map();
-    const explicacion=new Map();
-
-    const sumar=(n,p,tag)=>{
-      if(!n)return;
-
-      score.set(n,(score.get(n)||0)+p);
-
-      if(!explicacion.has(n))
-        explicacion.set(n,[]);
-
-      explicacion.get(n).push(tag);
-    };
-
-    const porProv=new Map();
-
-    for(const r of hist){
-      if(!porProv.has(r.provincia))
-        porProv.set(r.provincia,[]);
-
-      porProv.get(r.provincia).push(r);
-    }
-
-    let totalTransiciones=0;
-
-    // Sucesiones reales por provincia y turno.
-    for(const ctx of contexts){
-      const arr=porProv.get(ctx.provincia)||[];
-      const conteo=new Map();
-
-      for(let i=1;i<arr.length;i++){
-        const prev=arr[i-1];
-        const actual=arr[i];
-
-        if(prev.turno===ctx.turno &&
-           actual.turno===turno &&
-           ambos(prev.numero)===ambos(ctx.numero)){
-
-          const n=ambos(actual.numero);
-          conteo.set(n,(conteo.get(n)||0)+1);
-        }
-      }
-
-      const n=[...conteo.values()].reduce((a,b)=>a+b,0);
-      totalTransiciones+=n;
-
-      for(const [num,c] of conteo){
-        sumar(
-          num,
-          (c/(n||1))*3.0,
-          "sucesión histórica por provincia/turno"
-        );
-      }
-    }
-
-    // Frecuencia histórica específica del turno.
-    const freq=new Map();
-    let suma=0;
-
-    for(let i=0;i<hist.length;i++){
-      const r=hist[i];
-
-      if(r.fecha>=fecha || r.turno!==turno)continue;
-
-      const age=Math.max(
-        0,
-        (Date.parse(fecha)-Date.parse(r.fecha))/86400000
-      );
-
-      const w=1/(1+age/90);
-      const n=ambos(r.numero);
-
-      freq.set(n,(freq.get(n)||0)+w);
-      suma+=w;
-    }
-
-    for(const [n,c] of freq){
-      sumar(
-        n,
-        0.9*c/(suma||1),
-        "frecuencia ponderada del turno"
-      );
-    }
-
-    // Recencia del turno.
-    const recientes=hist
-      .filter(r=>r.fecha<fecha && r.turno===turno)
-      .slice(-180);
-
-    recientes.forEach((r,i)=>{
-      sumar(
-        ambos(r.numero),
-        0.45*(i+1)/Math.max(1,recientes.length),
-        "recencia"
-      );
-    });
-
-    const ranking=[...score.entries()]
-      .map(([numero,puntaje])=>({
-        numero,
-        puntaje:Number(puntaje.toFixed(6)),
-        evidencias:[...new Set(explicacion.get(numero)||[])]
-      }))
-      .sort((a,b)=>
-        b.puntaje-a.puntaje ||
-        a.numero.localeCompare(b.numero)
-      );
-
-    return {
-      ranking,
-      contextos:contexts.length,
-      totalTransiciones
-    };
-  }
-
-  function generarDesde(hist,fecha,turno){
-    const r=puntuar(hist,fecha,turno);
-
-    const elegibles=r.ranking.filter(x=>
-      x.numero && x.numero.length===2
-    );
-
-    const usados=new Set();
-    const picks=[];
-
-    for(const x of elegibles){
-      if(!usados.has(x.numero)){
-        picks.push(x);
-        usados.add(x.numero);
-      }
-
-      if(picks.length===2)break;
-    }
-
-    // Respaldo por frecuencia histórica.
-    if(picks.length<2){
-      const f=new Map();
-
-      hist
-        .filter(x=>x.fecha<fecha && x.turno===turno)
-        .forEach(x=>{
-          const n=ambos(x.numero);
-          f.set(n,(f.get(n)||0)+1);
-        });
-
-      [...f.entries()]
-        .sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))
-        .forEach(([n,c])=>{
-          if(!usados.has(n)&&picks.length<2){
-            picks.push({
-              numero:n,
-              puntaje:0,
-              evidencias:["respaldo por frecuencia histórica"],
-              conteo:c
-            });
-            usados.add(n);
-          }
-        });
-    }
-
-    return {
-      fecha,
-      turno,
-      principal:picks[0]?.numero||null,
-      apoyo:picks[1]?.numero||null,
-      ranking:elegibles.slice(0,10),
-      registrosEntrenamiento:hist.filter(x=>x.fecha<fecha).length,
-      provinciasContexto:r.contextos,
-      transicionesUsadas:r.totalTransiciones,
-      advertencia:"Ranking estadístico histórico; no garantiza aciertos ni demuestra ventaja sobre el azar."
-    };
-  }
-
-  async function conectar(){
-    await abrirDB();
-
-    const r=await leerHistorico();
-    cache=r.datos;
-
-    const info={
-      estado:"CONECTADO",
-      registrosOriginales:r.totalOriginal,
-      registrosValidos:cache.length,
-      registrosInvalidos:r.invalidos,
-      duplicadosIdenticos:r.duplicados,
-      clavesConflictivasExcluidas:r.conflictos,
-      provincias:PROVINCIAS.length,
-      turnos:TURNOS.length,
-      fuente:"V48 / historico / primera posición"
-    };
-
-    await guardar("estado",{
-      tipo:"CONEXION_ROBOT_NUEVO",
-      ...info
-    });
-
-    ultimoInforme=info;
-
-    return {...info,conflictos:r.detalleConflictos};
-  }
-
-  async function generar(turno,fecha){
-    if(!db)await abrirDB();
-    if(!cache.length) await conectar();
-
-    turno=normalizarTexto(turno);
-    fecha=fechaISO(fecha);
-
-    if(!TURNOS.includes(turno)||!fecha)
-      throw new Error("Fecha o turno inválido.");
-
-    const p=generarDesde(cache,fecha,turno);
-
-    if(!p.principal||!p.apoyo)
-      throw new Error("No hay dos ambos históricos válidos para generar. Cargá más histórico.");
-
-    const id=await guardar("predicciones",{
-      version:"RD_NUEVO_V1",
-      fechaObjetivo:fecha,
-      turno,
-      principal:p.principal,
-      apoyo:p.apoyo,
-      ranking:p.ranking,
-      registrosEntrenamiento:p.registrosEntrenamiento,
-      estado:"PENDIENTE",
-      metodo:"SUCESIONES + FRECUENCIA POR TURNO"
-    });
-
-    return {...p,idPrediccion:id};
-        }
-    function obtenerContextos(hist,fecha,turno){
-    const prevTurno = turno==="PREVIA"
-      ? "NOCTURNA"
-      : TURNOS[ORDEN[turno]-1];
-
-    const previos=hist.filter(r=>
-      r.fecha<fecha ||
-      (r.fecha===fecha && ORDEN[r.turno]<ORDEN[turno])
-    );
-
-    const porProvincia=new Map();
-
-    for(const r of previos){
-      if(r.turno!==prevTurno) continue;
-
-      const anterior=porProvincia.get(r.provincia);
-
-      if(!anterior || r.fecha>anterior.fecha)
-        porProvincia.set(r.provincia,r);
-    }
-
-    return [...porProvincia.values()];
-  }
-
-  function puntuar(hist,fecha,turno){
-    const contexts=obtenerContextos(hist,fecha,turno);
-    const score=new Map();
-    const explicacion=new Map();
-
-    const sumar=(n,p,tag)=>{
-      if(!n)return;
-
-      score.set(n,(score.get(n)||0)+p);
-
-      if(!explicacion.has(n))
-        explicacion.set(n,[]);
-
-      explicacion.get(n).push(tag);
-    };
-
-    const porProv=new Map();
-
-    for(const r of hist){
-      if(!porProv.has(r.provincia))
-        porProv.set(r.provincia,[]);
-
-      porProv.get(r.provincia).push(r);
-    }
-
-    let totalTransiciones=0;
-
-    // Sucesiones reales por provincia y turno.
-    for(const ctx of contexts){
-      const arr=porProv.get(ctx.provincia)||[];
-      const conteo=new Map();
-
-      for(let i=1;i<arr.length;i++){
-        const prev=arr[i-1];
-        const actual=arr[i];
-
-        if(prev.turno===ctx.turno &&
-           actual.turno===turno &&
-           ambos(prev.numero)===ambos(ctx.numero)){
-
-          const n=ambos(actual.numero);
-          conteo.set(n,(conteo.get(n)||0)+1);
-        }
-      }
-
-      const n=[...conteo.values()].reduce((a,b)=>a+b,0);
-      totalTransiciones+=n;
-
-      for(const [num,c] of conteo){
-        sumar(
-          num,
-          (c/(n||1))*3.0,
-          "sucesión histórica por provincia/turno"
-        );
-      }
-    }
-
-    // Frecuencia histórica específica del turno.
-    const freq=new Map();
-    let suma=0;
-
-    for(let i=0;i<hist.length;i++){
-      const r=hist[i];
-
-      if(r.fecha>=fecha || r.turno!==turno)continue;
-
-      const age=Math.max(
-        0,
-        (Date.parse(fecha)-Date.parse(r.fecha))/86400000
-      );
-
-      const w=1/(1+age/90);
-      const n=ambos(r.numero);
-
-      freq.set(n,(freq.get(n)||0)+w);
-      suma+=w;
-    }
-
-    for(const [n,c] of freq){
-      sumar(
-        n,
-        0.9*c/(suma||1),
-        "frecuencia ponderada del turno"
-      );
-    }
-
-    // Recencia del turno.
-    const recientes=hist
-      .filter(r=>r.fecha<fecha && r.turno===turno)
-      .slice(-180);
-
-    recientes.forEach((r,i)=>{
-      sumar(
-        ambos(r.numero),
-        0.45*(i+1)/Math.max(1,recientes.length),
-        "recencia"
-      );
-    });
-
-    const ranking=[...score.entries()]
-      .map(([numero,puntaje])=>({
-        numero,
-        puntaje:Number(puntaje.toFixed(6)),
-        evidencias:[...new Set(explicacion.get(numero)||[])]
-      }))
-      .sort((a,b)=>
-        b.puntaje-a.puntaje ||
-        a.numero.localeCompare(b.numero)
-      );
-
-    return {
-      ranking,
-      contextos:contexts.length,
-      totalTransiciones
-    };
-  }
-
-  function generarDesde(hist,fecha,turno){
-    const r=puntuar(hist,fecha,turno);
-
-    const elegibles=r.ranking.filter(x=>
-      x.numero && x.numero.length===2
-    );
-
-    const usados=new Set();
-    const picks=[];
-
-    for(const x of elegibles){
-      if(!usados.has(x.numero)){
-        picks.push(x);
-        usados.add(x.numero);
-      }
-
-      if(picks.length===2)break;
-    }
-
-    // Respaldo por frecuencia histórica.
-    if(picks.length<2){
-      const f=new Map();
-
-      hist
-        .filter(x=>x.fecha<fecha && x.turno===turno)
-        .forEach(x=>{
-          const n=ambos(x.numero);
-          f.set(n,(f.get(n)||0)+1);
-        });
-
-      [...f.entries()]
-        .sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))
-        .forEach(([n,c])=>{
-          if(!usados.has(n)&&picks.length<2){
-            picks.push({
-              numero:n,
-              puntaje:0,
-              evidencias:["respaldo por frecuencia histórica"],
-              conteo:c
-            });
-            usados.add(n);
-          }
-        });
-    }
-
-    return {
-      fecha,
-      turno,
-      principal:picks[0]?.numero||null,
-      apoyo:picks[1]?.numero||null,
-      ranking:elegibles.slice(0,10),
-      registrosEntrenamiento:hist.filter(x=>x.fecha<fecha).length,
-      provinciasContexto:r.contextos,
-      transicionesUsadas:r.totalTransiciones,
-      advertencia:"Ranking estadístico histórico; no garantiza aciertos ni demuestra ventaja sobre el azar."
-    };
-  }
-
-  async function conectar(){
-    await abrirDB();
-
-    const r=await leerHistorico();
-    cache=r.datos;
-
-    const info={
-      estado:"CONECTADO",
-      registrosOriginales:r.totalOriginal,
-      registrosValidos:cache.length,
-      registrosInvalidos:r.invalidos,
-      duplicadosIdenticos:r.duplicados,
-      clavesConflictivasExcluidas:r.conflictos,
-      provincias:PROVINCIAS.length,
-      turnos:TURNOS.length,
-      fuente:"V48 / historico / primera posición"
-    };
-
-    await guardar("estado",{
-      tipo:"CONEXION_ROBOT_NUEVO",
-      ...info
-    });
-
-    ultimoInforme=info;
-
-    return {...info,conflictos:r.detalleConflictos};
-  }
-
-  async function generar(turno,fecha){
-    if(!db)await abrirDB();
-    if(!cache.length) await conectar();
-
-    turno=normalizarTexto(turno);
-    fecha=fechaISO(fecha);
-
-    if(!TURNOS.includes(turno)||!fecha)
-      throw new Error("Fecha o turno inválido.");
-
-    const p=generarDesde(cache,fecha,turno);
-
-    if(!p.principal||!p.apoyo)
-      throw new Error("No hay dos ambos históricos válidos para generar. Cargá más histórico.");
-
-    const id=await guardar("predicciones",{
-      version:"RD_NUEVO_V1",
-      fechaObjetivo:fecha,
-      turno,
-      principal:p.principal,
-      apoyo:p.apoyo,
-      ranking:p.ranking,
-      registrosEntrenamiento:p.registrosEntrenamiento,
-      estado:"PENDIENTE",
-      metodo:"SUCESIONES + FRECUENCIA POR TURNO"
-    });
-
-        return {...p,idPrediccion:id};
-  }
-
-
-  async function backtest(){
-    if(!db) await abrirDB();
-    if(!cache.length) await conectar();
-
-    const fechas=[...new Set(cache.map(r=>r.fecha))].sort();
-
-    if(fechas.length<30){
-      throw new Error(
-        `Hay ${fechas.length} fechas distintas; se necesitan al menos 30.`
-      );
-    }
-
-    const corte=Math.max(1,Math.floor(fechas.length*0.8));
-    const fechasPrueba=fechas.slice(corte);
-
-    let evaluados=0,principal=0,alguno=0,apoyo=0;
-    const detalle=[];
-
-    for(const fecha of fechasPrueba){
-      for(const turno of TURNOS){
-
-        const resultados=cache.filter(
-          r=>r.fecha===fecha && r.turno===turno
-        );
-
-        if(!resultados.length) continue;
-
-        const entrenamiento=cache.filter(
-          r=>r.fecha<fecha ||
-          (r.fecha===fecha && ORDEN[r.turno]<ORDEN[turno])
-        );
-
-        if(entrenamiento.length<100) continue;
-
-        const pred=generarDesde(entrenamiento,fecha,turno);
-
-        if(!pred.principal || !pred.apoyo) continue;
-
-        const reales=resultados.map(r=>ambos(r.numero));
-
-        const hp=reales.includes(pred.principal);
-        const ha=reales.includes(pred.apoyo);
-
-        evaluados++;
-
-        if(hp) principal++;
-        if(ha) apoyo++;
-        if(hp||ha) alguno++;
-
-        detalle.push({
-          fecha,
-          turno,
-          principal:pred.principal,
-          apoyo:pred.apoyo,
-          reales,
-          repetidosPrincipal:hp,
-          repetidosApoyo:ha
-        });
-      }
-    }
-
-    const informe={
-      version:"RD_NUEVO_V1",
-      tipo:"BACKTEST WALK-FORWARD CRONOLOGICO",
-      fechasHistoricas:fechas.length,
-      desde:fechasPrueba[0],
-      hasta:fechasPrueba[fechasPrueba.length-1],
-      eventosEvaluados:evaluados,
-      aciertosPrincipal:principal,
-      aciertosApoyo:apoyo,
-      vecesAlMenosUno:alguno,
-      porcentajePrincipal:evaluados?
-        +(100*principal/evaluados).toFixed(2):0,
-      porcentajeApoyo:evaluados?
-        +(100*apoyo/evaluados).toFixed(2):0,
-      porcentajeAlMenosUno:evaluados?
-        +(100*alguno/evaluados).toFixed(2):0,
-      nota:"Prueba cronológica con datos anteriores al sorteo evaluado. No garantiza resultados futuros.",
-      detalle:detalle.slice(-80)
-    };
-
-    await guardar("evaluaciones",informe);
-    ultimoInforme=informe;
-    return informe;
-  }
-
-  async function historialPredicciones(){
-    if(!db) await abrirDB();
-    return (await leer("predicciones")).slice(-40).reverse();
-  }
-
-  async function estado(){
-    if(!db) await abrirDB();
-    if(!cache.length) await conectar();
-
-    const p=await leer("predicciones");
-    const e=await leer("evaluaciones");
-
-    return {
-      registrosHistoricos:cache.length,
-      prediccionesGuardadas:p.length,
-      pruebasBacktest:e.length,
-      ultimoBacktest:e.slice(-1)[0]||null
-    };
-       }
-
-      function instalarPanel(){
-
-    if(!document.body ||
-       document.getElementById("RD_NUEVO_PANEL")) return;
-
-    const st=document.createElement("style");
-
-    st.textContent=`
-      #RD_NUEVO_PANEL{
-        margin:20px auto;
-        padding:16px;
-        max-width:900px;
-        background:#111827;
-        color:#f8fafc;
-        border:1px solid #334155;
-        border-radius:14px;
-        font-family:Arial,sans-serif;
-      }
-      #RD_NUEVO_PANEL h2{
-        text-align:center;
-        margin:0 0 8px;
-      }
-      #RD_NUEVO_PANEL .sub{
-        color:#94a3b8;
-        text-align:center;
-        font-size:13px;
-        margin-bottom:12px;
-      }
-      #RD_NUEVO_PANEL button,
-      #RD_NUEVO_PANEL input,
-      #RD_NUEVO_PANEL select{
-        box-sizing:border-box;
-        width:100%;
-        padding:11px;
-        margin:6px 0;
-        border-radius:8px;
-        border:1px solid #475569;
-        background:#1e293b;
-        color:#f8fafc;
-      }
-      #RD_NUEVO_PANEL button{
-        background:#2563eb;
-        font-weight:bold;
-        cursor:pointer;
-      }
-      #RD_NUEVO_PANEL button.sec{
-        background:#475569;
-      }
-      #RD_NUEVO_PANEL .estado{
-        color:#facc15;
-        text-align:center;
-        margin:10px 0;
-      }
-      #RD_NUEVO_PANEL pre{
-        white-space:pre-wrap;
-        overflow-wrap:anywhere;
-        background:#020617;
-        padding:12px;
-        border-radius:8px;
-        font-size:13px;
-        line-height:1.45;
-      }
-    `;
-
-    document.head.appendChild(st);
-
-    const panel=document.createElement("section");
-    panel.id="RD_NUEVO_PANEL";
-
-    panel.innerHTML=`
-      <h2>🤖 ROBOT DIRECTOR — V1 NUEVO</h2>
-
-      <div class="sub">
-        Siete provincias · primera posición · principal + apoyo · sin Tesla
-      </div>
-
-      <div id="RD_NUEVO_ESTADO" class="estado">
-        Sin conectar
-      </div>
-
-      <button id="RD_NUEVO_CONECTAR">
-        CONECTAR Y REVISAR HISTÓRICO
-      </button>
-
-      <label>Turno a predecir</label>
-
-      <select id="RD_NUEVO_TURNO">
-        ${TURNOS.map(t=>`<option value="${t}">${t}</option>`).join("")}
-      </select>
-
-      <label>Fecha objetivo</label>
-
-      <input id="RD_NUEVO_FECHA" type="date">
-
-      <button id="RD_NUEVO_GENERAR">
-        GENERAR PRINCIPAL Y APOYO
-      </button>
-
-      <button id="RD_NUEVO_BACKTEST" class="sec">
-        PROBAR EFECTIVIDAD CON HISTÓRICO
-      </button>
-
-      <button id="RD_NUEVO_ESTADISTICAS" class="sec">
-        VER ESTADO DEL ROBOT
-      </button>
-
-      <button id="RD_NUEVO_HISTORIAL" class="sec">
-        VER PREDICCIONES GUARDADAS
-      </button>
-
-      <pre id="RD_NUEVO_SALIDA">
-Esperando conexión...
-      </pre>
-    `;
-
-    document.body.appendChild(panel);
-
-    const $=id=>panel.querySelector("#"+id);
-
-    const salida=$("RD_NUEVO_SALIDA");
-    const estadoLabel=$("RD_NUEVO_ESTADO");
-
-    $("RD_NUEVO_FECHA").value=fechaHoy();
-
-    const mostrar=x=>{
-      salida.textContent=
-        typeof x==="string"
-        ? x
-        : JSON.stringify(x,null,2);
-    };
-
-    async function accion(btn,fn){
-      btn.disabled=true;
-
-      try{
-        const r=await fn();
-        mostrar(r);
-      }catch(e){
-        console.error("RD NUEVO",e);
-        mostrar("ERROR: "+(e.message||e));
-      }finally{
-        btn.disabled=false;
-      }
-    }
-
-    $("RD_NUEVO_CONECTAR").onclick=function(){
-      accion(this,async()=>{
-        const r=await conectar();
-
-        estadoLabel.textContent=
-          `CONECTADO · ${r.registrosValidos} registros válidos`;
-
-        return r;
-      });
-    };
-
-    $("RD_NUEVO_GENERAR").onclick=function(){
-      accion(this,async()=>{
-        const r=await generar(
-          $("RD_NUEVO_TURNO").value,
-          $("RD_NUEVO_FECHA").value
-        );
-
-        estadoLabel.textContent=
-          "PREDICCIÓN GUARDADA · PENDIENTE DE RESULTADO";
-
-        return r;
-      });
-    };
-
-    $("RD_NUEVO_BACKTEST").onclick=function(){
-      accion(this,async()=>{
-        estadoLabel.textContent=
-          "Ejecutando prueba cronológica...";
-
-        return await backtest();
-      });
-    };
-
-    $("RD_NUEVO_ESTADISTICAS").onclick=function(){
-      accion(this,async()=>await estado());
-    };
-
-    $("RD_NUEVO_HISTORIAL").onclick=function(){
-      accion(this,historialPredicciones);
-    };
-            }
-      // CONEXIÓN DEL ROBOT CON LA APLICACIÓN
-
-  window.RD_NUEVO={
-    conectar,
-    generar,
-    backtest,
-    estado,
-    historialPredicciones,
-    leerHistorico
+//////////////////////////////////////////////////////////////  
+
+
+/* =========================================================
+   EMI TESLA PRO — ROBOT DIRECTOR V2
+   REEMPLAZA COMPLETAMENTE EL BLOQUE ROBOT V1
+   - Solo histórico principal V48
+   - Siete provincias / primera posición
+   - Excluye OCR pendiente de auditoría
+   - Principal + apoyo: ambos, terno y cuaterno
+   - Sin Tesla
+   - Correntina independiente no se consulta
+========================================================= */
+
+(function RD_V2_INSTALAR(){
+"use strict";
+
+if(window.__RD_V2_INSTALADO__) return;
+window.__RD_V2_INSTALADO__=true;
+
+const DB_NAME="EMI_TESLA_ROBOT_DIRECTOR_V2";
+const PROVINCIAS=[
+ "CORRIENTES","CIUDAD","BONAERENSE",
+ "SANTA FE","CORDOBA","ENTRE RIOS","CHACO"
+];
+const TURNOS=[
+ "PREVIA","PRIMERA","MATUTINA",
+ "VESPERTINA","NOCTURNA"
+];
+const ORDEN=Object.fromEntries(TURNOS.map((t,i)=>[t,i]));
+const SIGUIENTE={
+ PREVIA:"PRIMERA",
+ PRIMERA:"MATUTINA",
+ MATUTINA:"VESPERTINA",
+ VESPERTINA:"NOCTURNA",
+ NOCTURNA:"PREVIA"
+};
+
+let db=null;
+let cache=[];
+let ultimoInforme=null;
+
+const normalizar=v=>String(v??"")
+ .trim().toUpperCase()
+ .normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+
+function numero4(v){
+ const s=String(v??"").replace(/\D/g,"");
+ return s ? s.slice(-4).padStart(4,"0") : "";
+}
+
+function fechaISO(v){
+ if(v instanceof Date && !isNaN(v)){
+  return [
+   v.getFullYear(),
+   String(v.getMonth()+1).padStart(2,"0"),
+   String(v.getDate()).padStart(2,"0")
+  ].join("-");
+ }
+
+ const s=String(v??"").trim();
+ let m=s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+
+ if(m)
+  return `${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`;
+
+ m=s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+
+ if(m){
+  let y=Number(m[3]);
+  if(y<100)y+=y<70?2000:1900;
+  return `${y}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`;
+ }
+
+ return "";
+}
+
+function fechaHoy(){
+ const d=new Date();
+ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+}
+
+function abrirDB(){
+ return new Promise((resolve,reject)=>{
+  const q=indexedDB.open(DB_NAME,1);
+
+  q.onupgradeneeded=()=>{
+   const d=q.result;
+   ["estado","predicciones","evaluaciones"].forEach(n=>{
+    if(!d.objectStoreNames.contains(n))
+     d.createObjectStore(n,{keyPath:"id",autoIncrement:true});
+   });
   };
 
-  window.RD84_iniciar=conectar;
-
-  window.RD84_leerHistorialApp=async()=>{
-    if(!cache.length) await conectar();
-    return cache.slice();
+  q.onsuccess=()=>{
+   db=q.result;
+   resolve(db);
   };
 
-  window.RD84_generarPrediccionGlobal=
-    async(turno,fecha)=>({
-      ok:true,
-      prediccion:await generar(turno,fecha)
-    });
+  q.onerror=()=>reject(q.error);
+ });
+}
 
-  window.RD84_estadoRobot=estado;
-
-  window.RD84_auditarPredicciones=async()=>({
-    ok:false,
-    mensaje:"Usá el botón de backtest cronológico."
+function guardar(store,obj){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction(store,"readwrite");
+  const q=tx.objectStore(store).add({
+   ...obj,
+   fechaRegistro:new Date().toISOString()
   });
+  q.onsuccess=()=>resolve(q.result);
+  q.onerror=()=>reject(q.error);
+ });
+}
 
-  if(document.readyState==="loading"){
-    document.addEventListener(
-      "DOMContentLoaded",
-      instalarPanel,
-      {once:true}
-    );
-  }else{
-    instalarPanel();
+function leer(store){
+ return new Promise((resolve,reject)=>{
+  const q=db.transaction(store,"readonly")
+   .objectStore(store).getAll();
+  q.onsuccess=()=>resolve(q.result||[]);
+  q.onerror=()=>reject(q.error);
+ });
+}
+
+/* ---------------------------------------------------------
+   LECTURA SEGURA DEL HISTÓRICO PRINCIPAL
+--------------------------------------------------------- */
+
+async function leerHistorico(){
+
+ if(typeof abrirBaseV48!=="function" ||
+    typeof leerV48!=="function" ||
+    typeof STORES_V48==="undefined"){
+  throw new Error("No se encontró la conexión histórica V48.");
+ }
+
+ await abrirBaseV48();
+
+ const raw=await leerV48(STORES_V48.historico);
+
+ const validos=[];
+ let pendientes=0;
+ let invalidos=0;
+ let fueraDeAlcance=0;
+
+ for(const d of raw||[]){
+
+  // No mezclar otras posiciones ni registros de Correntina independiente.
+  const origen=normalizar(d.origen);
+  const provincia=normalizar(d.provincia);
+  const estado=normalizar(d.estadoValidacion);
+
+  if(
+   origen.includes("CORRENTINA") &&
+   !origen.includes("PRIMERA_POSICION")
+  ){
+   fueraDeAlcance++;
+   continue;
   }
 
-  console.info(
-    "ROBOT DIRECTOR NUEVO V1 instalado."
+  if(d.posicion!==undefined && Number(d.posicion)!==1){
+   fueraDeAlcance++;
+   continue;
+  }
+
+  // Los registros OCR pendientes no entrenan al Robot.
+  if(estado==="PENDIENTE_AUDITORIA"){
+   pendientes++;
+   continue;
+  }
+
+  const r={
+   fecha:fechaISO(d.fecha),
+   turno:normalizar(d.turno),
+   provincia,
+   numero:numero4(d.numero)
+  };
+
+  if(
+   !r.fecha ||
+   !TURNOS.includes(r.turno) ||
+   !PROVINCIAS.includes(r.provincia) ||
+   r.numero.length!==4
+  ){
+   invalidos++;
+   continue;
+  }
+
+  validos.push(r);
+ }
+
+ // Consolidar duplicados idénticos.
+ const grupos=new Map();
+
+ for(const r of validos){
+  const k=`${r.fecha}|${r.turno}|${r.provincia}`;
+  if(!grupos.has(k))grupos.set(k,[]);
+  grupos.get(k).push(r);
+ }
+
+ const datos=[];
+ let duplicados=0;
+ let conflictos=0;
+
+ for(const arr of grupos.values()){
+  const nums=[...new Set(arr.map(x=>x.numero))];
+
+  if(nums.length!==1){
+   conflictos++;
+   continue;
+  }
+
+  datos.push(arr[0]);
+  duplicados+=arr.length-1;
+ }
+
+ datos.sort((a,b)=>
+  a.fecha.localeCompare(b.fecha) ||
+  ORDEN[a.turno]-ORDEN[b.turno] ||
+  a.provincia.localeCompare(b.provincia)
+ );
+
+ return {
+  datos,
+  totalOriginal:(raw||[]).length,
+  registrosValidos:datos.length,
+  pendientes,
+  invalidos,
+  fueraDeAlcance,
+  duplicados,
+  conflictos
+ };
+}
+
+/* ---------------------------------------------------------
+   MOTOR ESTADÍSTICO
+--------------------------------------------------------- */
+
+function puntuar(hist,fecha,turno){
+
+ const score=new Map();
+ const evidencia=new Map();
+
+ function sumar(n,p,razon){
+  if(!n)return;
+  score.set(n,(score.get(n)||0)+p);
+  if(!evidencia.has(n))evidencia.set(n,[]);
+  evidencia.get(n).push(razon);
+ }
+
+ const anterior=turno==="PREVIA"
+  ?"NOCTURNA"
+  :TURNOS[ORDEN[turno]-1];
+
+ let transiciones=0;
+ let provinciasContexto=0;
+
+ for(const provincia of PROVINCIAS){
+
+  const arr=hist.filter(r=>
+   r.provincia===provincia &&
+   (
+    r.fecha<fecha ||
+    (r.fecha===fecha && ORDEN[r.turno]<ORDEN[turno])
+   )
   );
+
+  const contexto=[...arr].reverse()
+   .find(r=>r.turno===anterior);
+
+  if(!contexto)continue;
+
+  provinciasContexto++;
+
+  const conteo=new Map();
+
+  for(let i=1;i<arr.length;i++){
+   const a=arr[i-1];
+   const b=arr[i];
+
+   if(
+    a.turno===anterior &&
+    b.turno===turno &&
+    a.fecha<=fecha &&
+    b.fecha<=fecha &&
+    a.numero.slice(-2)===contexto.numero.slice(-2)
+   ){
+    const n=b.numero;
+    conteo.set(n,(conteo.get(n)||0)+1);
+   }
+  }
+
+  const total=[...conteo.values()]
+   .reduce((a,b)=>a+b,0);
+
+  transiciones+=total;
+
+  for(const [n,c] of conteo){
+   sumar(
+    n,
+    3*(c/(total||1)),
+    "Transición histórica por provincia"
+   );
+  }
+ }
+
+ // Frecuencia histórica del turno.
+ const frecuencia=new Map();
+
+ for(const r of hist){
+  if(r.turno!==turno || r.fecha>=fecha)continue;
+
+  const edad=Math.max(
+   0,
+   (Date.parse(fecha)-Date.parse(r.fecha))/86400000
+  );
+
+  const peso=1/(1+edad/90);
+
+  frecuencia.set(
+   r.numero,
+   (frecuencia.get(r.numero)||0)+peso
+  );
+ }
+
+ const suma=[...frecuencia.values()]
+  .reduce((a,b)=>a+b,0);
+
+ for(const [n,c] of frecuencia){
+  sumar(n,0.9*c/(suma||1),"Frecuencia histórica");
+ }
+
+ // Recencia: los últimos resultados tienen peso adicional.
+ const recientes=hist.filter(r=>
+  r.turno===turno && r.fecha<fecha
+ ).slice(-250);
+
+ recientes.forEach((r,i)=>{
+  sumar(
+   r.numero,
+   0.45*(i+1)/Math.max(1,recientes.length),
+   "Recencia histórica"
+  );
+ });
+
+ const ranking=[...score.entries()]
+  .map(([numero,puntaje])=>({
+   numero,
+   puntaje:Number(puntaje.toFixed(6)),
+   evidencias:[...new Set(evidencia.get(numero)||[])]
+  }))
+  .sort((a,b)=>
+   b.puntaje-a.puntaje ||
+   a.numero.localeCompare(b.numero)
+  );
+
+ return {ranking,transiciones,provinciasContexto};
+}
+
+function generarDesde(hist,fecha,turno){
+
+ const r=puntuar(hist,fecha,turno);
+ const usados=new Set();
+ const picks=[];
+
+ for(const x of r.ranking){
+  const n=x.numero;
+
+  if(!/^\d{4}$/.test(n))continue;
+
+  const ambos=n.slice(-2);
+
+  if(usados.has(ambos))continue;
+
+  picks.push(x);
+  usados.add(ambos);
+
+  if(picks.length===2)break;
+ }
+
+ if(picks.length<2){
+  throw new Error(
+   "No hay suficientes candidatos históricos distintos para principal y apoyo."
+  );
+ }
+
+ function formato(x){
+  return {
+   numero:x.numero,
+   ambos:x.numero.slice(-2),
+   terno:x.numero.slice(-3),
+   cuaterno:x.numero,
+   puntaje:x.puntaje,
+   evidencias:x.evidencias
+  };
+ }
+
+ return {
+  fecha,
+  turno,
+  principal:formato(picks[0]),
+  apoyo:formato(picks[1]),
+  ranking:r.ranking.slice(0,20),
+  registrosEntrenamiento:hist.filter(x=>x.fecha<fecha).length,
+  provinciasContexto:r.provinciasContexto,
+  transicionesUsadas:r.transiciones,
+  advertencia:"Estimación estadística histórica. No garantiza aciertos ni ventaja sobre el azar."
+ };
+}
+
+/* ---------------------------------------------------------
+   CONEXIÓN
+--------------------------------------------------------- */
+
+async function conectar(){
+
+ await abrirDB();
+
+ const r=await leerHistorico();
+ cache=r.datos;
+
+ const info={
+  estado:"CONECTADO",
+  registrosOriginales:r.totalOriginal,
+  registrosValidos:r.registrosValidos,
+  registrosPendientes:r.pendientes,
+  registrosInvalidos:r.invalidos,
+  registrosFueraDeAlcance:r.fueraDeAlcance,
+  duplicados:r.duplicados,
+  conflictosExcluidos:r.conflictos,
+  provincias:PROVINCIAS,
+  turnos:TURNOS,
+  fuente:"V48 / histórico principal / primera posición"
+ };
+
+ await guardar("estado",info);
+ ultimoInforme=info;
+
+ return info;
+}
+
+/* ---------------------------------------------------------
+   GENERAR PREDICCIÓN
+--------------------------------------------------------- */
+
+async function generar(turno,fecha){
+
+ if(!db)await abrirDB();
+ await conectar();
+
+ turno=normalizar(turno);
+ fecha=fechaISO(fecha);
+
+ if(!TURNOS.includes(turno)||!fecha)
+  throw new Error("Fecha o turno inválido.");
+
+ if(cache.length<100){
+  throw new Error(
+   `Solo hay ${cache.length} registros históricos validados. Se necesitan al menos 100 para generar una predicción.`
+  );
+ }
+
+ const p=generarDesde(cache,fecha,turno);
+
+ const id=await guardar("predicciones",{
+  version:"RD_V2",
+  fechaObjetivo:fecha,
+  turno,
+  principal:p.principal,
+  apoyo:p.apoyo,
+  ranking:p.ranking,
+  registrosEntrenamiento:p.registrosEntrenamiento,
+  estado:"PENDIENTE",
+  metodo:"TRANSICIONES + FRECUENCIA + RECENCIA"
+ });
+
+ return {...p,idPrediccion:id};
+}
+
+/* ---------------------------------------------------------
+   BACKTEST CRONOLÓGICO
+--------------------------------------------------------- */
+
+async function backtest(){
+
+ await conectar();
+
+ const fechas=[...new Set(cache.map(r=>r.fecha))].sort();
+
+ if(fechas.length<30){
+  throw new Error(
+   `Hay ${fechas.length} fechas distintas. Se necesitan al menos 30 para probar.`
+  );
+ }
+
+ const corte=Math.floor(fechas.length*0.8);
+ const prueba=fechas.slice(corte);
+
+ let evaluados=0;
+ let aciertosPrincipal={ambos:0,terno:0,cuaterno:0};
+ let aciertosApoyo={ambos:0,terno:0,cuaterno:0};
+ let alguno=0;
+
+ const detalle=[];
+
+ for(const fecha of prueba){
+  for(const turno of TURNOS){
+
+   const reales=cache.filter(r=>
+    r.fecha===fecha && r.turno===turno
+   );
+
+   if(!reales.length)continue;
+
+   const entrenamiento=cache.filter(r=>
+    r.fecha<fecha ||
+    (r.fecha===fecha && ORDEN[r.turno]<ORDEN[turno])
+   );
+
+   if(entrenamiento.length<100)continue;
+
+   const p=generarDesde(entrenamiento,fecha,turno);
+
+   const reales4=reales.map(r=>r.numero);
+   const reales3=reales4.map(n=>n.slice(-3));
+   const reales2=reales4.map(n=>n.slice(-2));
+
+   const hp={
+    ambos:reales2.includes(p.principal.ambos),
+    terno:reales3.includes(p.principal.terno),
+    cuaterno:reales4.includes(p.principal.cuaterno)
+   };
+
+   const ha={
+    ambos:reales2.includes(p.apoyo.ambos),
+    terno:reales3.includes(p.apoyo.terno),
+    cuaterno:reales4.includes(p.apoyo.cuaterno)
+   };
+
+   evaluados++;
+
+   Object.keys(hp).forEach(k=>{
+    if(hp[k])aciertosPrincipal[k]++;
+    if(ha[k])aciertosApoyo[k]++;
+   });
+
+   if(Object.values(hp).some(Boolean)||
+      Object.values(ha).some(Boolean))alguno++;
+
+   detalle.push({
+    fecha,
+    turno,
+    principal:p.principal,
+    apoyo:p.apoyo,
+    reales:reales4,
+    aciertosPrincipal:hp,
+    aciertosApoyo:ha
+   });
+  }
+ }
+
+ const porcentaje=n=>evaluados
+  ?Number((100*n/evaluados).toFixed(2)):0;
+
+ const informe={
+  version:"RD_V2",
+  tipo:"BACKTEST CRONOLÓGICO",
+  fechasHistoricas:fechas.length,
+  eventosEvaluados:evaluados,
+  principal:{
+   ambos:aciertosPrincipal.ambos,
+   terno:aciertosPrincipal.terno,
+   cuaterno:aciertosPrincipal.cuaterno,
+   porcentajeAmbos:porcentaje(aciertosPrincipal.ambos),
+   porcentajeTerno:porcentaje(aciertosPrincipal.terno),
+   porcentajeCuaterno:porcentaje(aciertosPrincipal.cuaterno)
+  },
+  apoyo:{
+   ambos:aciertosApoyo.ambos,
+   terno:aciertosApoyo.terno,
+   cuaterno:aciertosApoyo.cuaterno,
+   porcentajeAmbos:porcentaje(aciertosApoyo.ambos),
+   porcentajeTerno:porcentaje(aciertosApoyo.terno),
+   porcentajeCuaterno:porcentaje(aciertosApoyo.cuaterno)
+  },
+  eventosConAlgunAcierto:alguno,
+  porcentajeAlgunAcierto:porcentaje(alguno),
+  nota:"Prueba cronológica: cada predicción utiliza únicamente datos anteriores al resultado evaluado. No garantiza resultados futuros.",
+  detalle:detalle.slice(-100)
+ };
+
+ await guardar("evaluaciones",informe);
+ ultimoInforme=informe;
+
+ return informe;
+}
+
+/* ---------------------------------------------------------
+   CONSULTAS
+--------------------------------------------------------- */
+
+async function estado(){
+
+ if(!db)await abrirDB();
+ await conectar();
+
+ const p=await leer("predicciones");
+ const e=await leer("evaluaciones");
+
+ return {
+  historicoValidado:cache.length,
+  prediccionesGuardadas:p.length,
+  backtestsGuardados:e.length,
+  ultimoBacktest:e.slice(-1)[0]||null,
+  ultimaConexion:ultimoInforme
+ };
+}
+
+async function historialPredicciones(){
+
+ if(!db)await abrirDB();
+
+ return (await leer("predicciones"))
+  .slice(-50).reverse();
+}
+
+/* ---------------------------------------------------------
+   PANEL
+--------------------------------------------------------- */
+
+function instalarPanel(){
+
+ if(!document.body ||
+    document.getElementById("RD_V2_PANEL"))return;
+
+ const css=document.createElement("style");
+
+ css.textContent=`
+ #RD_V2_PANEL{
+  margin:20px auto;
+  padding:16px;
+  max-width:900px;
+  background:#111827;
+  color:#f8fafc;
+  border:1px solid #334155;
+  border-radius:14px;
+  font-family:Arial,sans-serif;
+ }
+ #RD_V2_PANEL h2{text-align:center}
+ #RD_V2_PANEL .sub{
+  color:#94a3b8;text-align:center;font-size:13px
+ }
+ #RD_V2_PANEL button,
+ #RD_V2_PANEL input,
+ #RD_V2_PANEL select{
+  box-sizing:border-box;width:100%;padding:11px;
+  margin:6px 0;border-radius:8px;
+  border:1px solid #475569;
+  background:#1e293b;color:white
+ }
+ #RD_V2_PANEL button{
+  background:#2563eb;font-weight:bold
+ }
+ #RD_V2_PANEL button.sec{background:#475569}
+ #RD_V2_PANEL .estado{
+  color:#facc15;text-align:center;margin:12px 0
+ }
+ #RD_V2_PANEL pre{
+  white-space:pre-wrap;overflow-wrap:anywhere;
+  background:#020617;padding:12px;border-radius:8px;
+  font-size:13px;line-height:1.45
+ }
+ `;
+
+ document.head.appendChild(css);
+
+ const panel=document.createElement("section");
+ panel.id="RD_V2_PANEL";
+
+ panel.innerHTML=`
+  <h2>🤖 ROBOT DIRECTOR V2</h2>
+  <div class="sub">
+   Siete provincias · primera posición · sin Tesla
+  </div>
+
+  <div id="RD_V2_ESTADO" class="estado">
+   Sin conectar
+  </div>
+
+  <button id="RD_V2_CONECTAR">
+   CONECTAR Y AUDITAR HISTÓRICO
+  </button>
+
+  <label>Turno a predecir</label>
+  <select id="RD_V2_TURNO">
+   ${TURNOS.map(t=>`<option value="${t}">${t}</option>`).join("")}
+  </select>
+
+  <label>Fecha objetivo</label>
+  <input id="RD_V2_FECHA" type="date">
+
+  <button id="RD_V2_GENERAR">
+   GENERAR PRINCIPAL Y APOYO
+  </button>
+
+  <button id="RD_V2_BACKTEST" class="sec">
+   PROBAR EFECTIVIDAD HISTÓRICA
+  </button>
+
+  <button id="RD_V2_ESTADISTICAS" class="sec">
+   VER ESTADO DEL ROBOT
+  </button>
+
+  <button id="RD_V2_HISTORIAL" class="sec">
+   VER PREDICCIONES GUARDADAS
+  </button>
+
+  <pre id="RD_V2_SALIDA">Esperando conexión...</pre>
+ `;
+
+ document.body.appendChild(panel);
+
+ const $=id=>panel.querySelector("#"+id);
+ const salida=$("RD_V2_SALIDA");
+ const estadoLabel=$("RD_V2_ESTADO");
+
+ $("RD_V2_FECHA").value=fechaHoy();
+
+ async function accion(btn,fn){
+  btn.disabled=true;
+  try{
+   const r=await fn();
+   salida.textContent=typeof r==="string"
+    ?r:JSON.stringify(r,null,2);
+  }catch(e){
+   console.error("ROBOT V2",e);
+   salida.textContent="ERROR: "+(e.message||e);
+  }finally{
+   btn.disabled=false;
+  }
+ }
+
+ $("RD_V2_CONECTAR").onclick=function(){
+  accion(this,async()=>{
+   const r=await conectar();
+   estadoLabel.textContent=
+    `CONECTADO · ${r.registrosValidos} válidos · ${r.registrosPendientes} pendientes`;
+   return r;
+  });
+ };
+
+ $("RD_V2_GENERAR").onclick=function(){
+  accion(this,async()=>{
+   const r=await generar(
+    $("RD_V2_TURNO").value,
+    $("RD_V2_FECHA").value
+   );
+   estadoLabel.textContent="PREDICCIÓN GUARDADA";
+   return r;
+  });
+ };
+
+ $("RD_V2_BACKTEST").onclick=function(){
+  accion(this,async()=>{
+   estadoLabel.textContent="Ejecutando prueba cronológica...";
+   return await backtest();
+  });
+ };
+
+ $("RD_V2_ESTADISTICAS").onclick=function(){
+  accion(this,estado);
+ };
+
+ $("RD_V2_HISTORIAL").onclick=function(){
+  accion(this,historialPredicciones);
+ };
+}
+
+/* ---------------------------------------------------------
+   CONEXIÓN GLOBAL
+--------------------------------------------------------- */
+
+window.RD_V2={
+ conectar,
+ generar,
+ backtest,
+ estado,
+ historialPredicciones,
+ leerHistorico
+};
+
+window.RD84_iniciar=conectar;
+window.RD84_estadoRobot=estado;
+
+window.RD84_leerHistorialApp=async()=>{
+ if(!cache.length)await conectar();
+ return cache.slice();
+};
+
+window.RD84_generarPrediccionGlobal=
+ async(turno,fecha)=>({
+  ok:true,
+  prediccion:await generar(turno,fecha)
+});
+
+if(document.readyState==="loading"){
+ document.addEventListener(
+  "DOMContentLoaded",instalarPanel,{once:true}
+ );
+}else{
+ instalarPanel();
+}
+
+console.info("ROBOT DIRECTOR V2 INSTALADO");
 
 })();
+
+    
 /* =====================================================
    AUDITORÍA HISTÓRICA V90 — SOLO LECTURA
    No agrega, modifica ni elimina registros.

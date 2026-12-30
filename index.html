@@ -234,37 +234,28 @@ OFF
 
 
 
-
 <div class="card">
 
-<h2>
-📄 OCR PDF HISTÓRICO
-</h2>
+<h2>📄 OCR PDF HISTÓRICO — V91</h2>
 
+<input
+ type="file"
+ id="archivoPDF"
+ accept=".pdf">
 
-<input 
-type="file"
-id="archivoPDF"
-accept=".pdf">
-
-
-<button onclick="iniciarOCR()">
-📥 CARGAR PDF
+<button onclick="iniciarOCRV91_PRIMERA_POSICION()">
+📥 CARGAR PDF — OCR V91
 </button>
-
 
 <button onclick="detenerOCR()">
 ⛔ DETENER OCR
 </button>
-    
-
 
 <div id="progresoOCR" class="progreso">
-
 Esperando PDF...
-
 </div>
 
+<div id="auditoria"></div>
 
 </div>
 
@@ -926,7 +917,338 @@ function extraerRegistrosPDFV48(texto,pagina){
 
 
 
+/* ==========================================
+   EMI TESLA PRO V91
+   OCR ESTRUCTURADO — PRIMERA POSICIÓN
+   ========================================== */
 
+function normalizarTextoOCRV91(t){
+ return String(t || "")
+ .toUpperCase()
+ .normalize("NFD")
+ .replace(/[\u0300-\u036f]/g,"")
+ .replace(/\s+/g," ")
+ .trim();
+}
+
+function metadataOCRV91(texto){
+
+ const t=normalizarTextoOCRV91(texto);
+
+ const m=t.match(
+  /\b(\d{2})[\/\-](\d{2})[\/\-](\d{4})\b/
+ );
+
+ const fecha=m
+ ? `${m[3]}-${m[2]}-${m[1]}`
+ : null;
+
+ const turnos=[
+  "PREVIA",
+  "PRIMERA",
+  "MATUTINA",
+  "VESPERTINA",
+  "NOCTURNA"
+ ];
+
+ const encontrados=turnos.filter(
+  x=>new RegExp("\\b"+x+"\\b").test(t)
+ );
+
+ const turno=encontrados.length===1
+ ? encontrados[0]
+ : null;
+
+ const sorteo=t.match(
+  /SORTEO\s*(?:N(?:RO|°|º)?\.?\s*)?(\d{3,8})/
+ );
+
+ return {
+  fecha,
+  turno,
+  sorteo:sorteo?sorteo[1]:null
+ };
+}
+
+function extraerPrimeraFilaOCRV91(lectura){
+
+ const lineas=lectura?.data?.lines || [];
+
+ let candidatas=[];
+
+ for(const l of lineas){
+
+  const nums=String(l.text || "")
+  .match(/(?<!\d)\d{4}(?!\d)/g) || [];
+
+  if(nums.length>=4){
+
+   candidatas.push({
+    nums,
+    y:l.bbox?.y0 || 0,
+    texto:l.text
+   });
+
+  }
+ }
+
+ candidatas.sort((a,b)=>a.y-b.y);
+
+ if(!candidatas.length){
+
+  return {
+   ok:false,
+   motivo:"No se detectó fila numérica."
+  };
+
+ }
+
+ const primera=candidatas[0];
+
+ if(primera.nums.length!==7){
+
+  return {
+   ok:false,
+   motivo:"La primera fila no contiene exactamente 7 números.",
+   nums:primera.nums
+  };
+
+ }
+
+ return {
+  ok:true,
+  nums:primera.nums
+ };
+
+}
+
+async function iniciarOCRV91_PRIMERA_POSICION(){
+
+ const input=document.getElementById("archivoPDF");
+
+ const archivo=input?.files?.[0];
+
+ const progreso=document.getElementById("progresoOCR");
+
+ const auditoria=document.getElementById("auditoria");
+
+ if(!archivo){
+
+  alert("Seleccioná el PDF original.");
+
+  return;
+ }
+
+ if(!window.pdfjsLib || !window.Tesseract){
+
+  alert("No están disponibles PDF.js o Tesseract.");
+
+  return;
+ }
+
+ try{
+
+  DETENER_OCR_V48=false;
+
+  if(!dbV48){
+
+   await abrirBaseV48();
+
+  }
+
+  const existentes=await leerV48(
+   STORES_V48.historico
+  );
+
+  const ya=new Set(
+   existentes
+   .filter(r=>r?.origen==="OCR_V91_PRIMERA_POSICION")
+   .map(r=>
+    `${r.fecha}|${r.turno}|${r.provincia}|${r.numero}|${r.pagina}`
+   )
+  );
+
+  const pdf=await pdfjsLib.getDocument({
+   data:await archivo.arrayBuffer()
+  }).promise;
+
+  const worker=await Tesseract.createWorker("spa");
+
+  const provincias=[
+   "CORRIENTES",
+   "CIUDAD",
+   "BONAERENSE",
+   "SANTA FE",
+   "CORDOBA",
+   "ENTRE RIOS",
+   "CHACO"
+  ];
+
+  let guardados=0;
+  let omitidas=0;
+  let duplicados=0;
+  let motivos=[];
+
+  try{
+
+   for(let pagina=1;pagina<=pdf.numPages;pagina++){
+
+    if(DETENER_OCR_V48) break;
+
+    if(progreso){
+
+     progreso.innerText=
+     `OCR V91: página ${pagina} / ${pdf.numPages}`;
+
+    }
+
+    const page=await pdf.getPage(pagina);
+
+    const viewport=page.getViewport({
+     scale:3
+    });
+
+    const canvas=document.createElement("canvas");
+
+    canvas.width=Math.ceil(viewport.width);
+    canvas.height=Math.ceil(viewport.height);
+
+    await page.render({
+     canvasContext:canvas.getContext("2d"),
+     viewport
+    }).promise;
+
+    const lectura=await worker.recognize(canvas);
+
+    const texto=lectura?.data?.text || "";
+
+    const meta=metadataOCRV91(texto);
+
+    const fila=extraerPrimeraFilaOCRV91(lectura);
+
+    if(!meta.fecha || !meta.turno || !fila.ok){
+
+     omitidas++;
+
+     motivos.push(
+      `Página ${pagina}: `+
+      (!meta.fecha?"fecha dudosa. ":"")+
+      (!meta.turno?"turno dudoso. ":"")+
+      (!fila.ok?fila.motivo:"")
+     );
+
+     continue;
+
+    }
+
+    for(let i=0;i<7;i++){
+
+     const registro={
+
+      fecha:meta.fecha,
+
+      turno:meta.turno,
+
+      sorteo:meta.sorteo,
+
+      provincia:provincias[i],
+
+      posicion:1,
+
+      numero:String(fila.nums[i]).padStart(4,"0"),
+
+      pagina:pagina,
+
+      origen:"OCR_V91_PRIMERA_POSICION",
+
+      estadoValidacion:"PENDIENTE_AUDITORIA"
+
+     };
+
+     const clave=
+      `${registro.fecha}|${registro.turno}|${registro.provincia}|${registro.numero}|${registro.pagina}`;
+
+     if(ya.has(clave)){
+
+      duplicados++;
+
+      continue;
+
+     }
+
+     await guardarV48(
+      STORES_V48.historico,
+      registro
+     );
+
+     ya.add(clave);
+
+     guardados++;
+
+    }
+
+   }
+
+  }finally{
+
+   await worker.terminate();
+
+  }
+
+  const resumen=[
+
+   "AUDITORÍA OCR V91",
+
+   "MODO: PRIMERA POSICIÓN",
+
+   "Páginas PDF: "+pdf.numPages,
+
+   "Registros guardados: "+guardados,
+
+   "Páginas omitidas: "+omitidas,
+
+   "Duplicados evitados: "+duplicados,
+
+   "",
+
+   "Los registros nuevos están separados por origen OCR_V91_PRIMERA_POSICION.",
+
+   "Todavía no se incorporan automáticamente al aprendizaje del Robot.",
+
+   "",
+
+   ...motivos.slice(0,100)
+
+  ];
+
+  if(auditoria){
+
+   auditoria.innerText=resumen.join("\n");
+
+  }
+
+  if(progreso){
+
+   progreso.innerText=
+   `OCR terminado. Guardados: ${guardados}. Omitidos: ${omitidas}.`;
+
+  }
+
+  await actualizarRegistrosV48();
+
+ }catch(error){
+
+  console.error("ERROR OCR V91:",error);
+
+  if(progreso){
+
+   progreso.innerText="ERROR OCR: "+error.message;
+
+  }
+
+ }
+
+     }
 
 async function iniciarOCR(){
 

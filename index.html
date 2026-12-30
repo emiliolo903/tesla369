@@ -1011,6 +1011,56 @@ function metadataOCRV91(texto){
 }
 
 
+window.extraerPrimeraFilaOCRV91 = function(lectura){
+
+ const lineas = lectura?.data?.lines || [];
+ let candidatas = [];
+
+ for(const linea of lineas){
+
+  const numeros = String(linea.text || "")
+   .match(/(?<!\d)\d{4}(?!\d)/g) || [];
+
+  if(numeros.length >= 7){
+
+   candidatas.push({
+    numeros:numeros,
+    y:linea.bbox?.y0 ?? 0
+   });
+
+  }
+ }
+
+ candidatas.sort((a,b)=>a.y-b.y);
+
+ if(candidatas.length === 0){
+
+  return {
+   ok:false,
+   motivo:"No se encontró una fila con siete números."
+  };
+
+ }
+
+ const primera = candidatas[0];
+
+ if(primera.numeros.length !== 7){
+
+  return {
+   ok:false,
+   motivo:"La fila detectada no tiene siete números.",
+   nums:primera.numeros
+  };
+
+ }
+
+ return {
+  ok:true,
+  nums:primera.numeros
+ };
+
+};
+
 async function iniciarOCRV91_PRIMERA_POSICION(){
 
  const input=document.getElementById("archivoPDF");
@@ -1157,7 +1207,7 @@ if(pagina<=2){
 
 
 
-    const fila=extraerPrimeraFilaOCRV91(lectura);
+    const fila=window.extraerPrimeraFilaOCRV91(lectura);
 
     if(!meta.fecha || !meta.turno || !fila.ok){
 

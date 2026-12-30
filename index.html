@@ -1426,7 +1426,7 @@ let muestrasOCR=[];
     }
   }
 
-  const resumen=[
+    const resumen=[
     "AUDITORÍA OCR V93",
     "MODO: PRIMERA POSICIÓN",
     "Registros nuevos: "+guardados,
@@ -1437,10 +1437,8 @@ let muestrasOCR=[];
     "Los registros nuevos y actualizados quedan pendientes de auditoría.",
     "No se validaron automáticamente.",
     "",
-      "",
-"===== TEXTO REAL LEÍDO POR OCR =====",
-...muestrasOCR
-      
+    "===== TEXTO REAL LEÍDO POR OCR =====",
+    ...muestrasOCR,
     ...motivos.slice(0,100)
   ];
 

@@ -931,17 +931,57 @@ function normalizarTextoOCRV91(t){
  .trim();
 }
 
+
 function metadataOCRV91(texto){
 
  const t=normalizarTextoOCRV91(texto);
 
- const m=t.match(
-  /\b(\d{2})[\/\-](\d{2})[\/\-](\d{4})\b/
+ let fecha=null;
+
+ // Primero busca fecha numérica completa
+ let m=t.match(
+  /\b(\d{1,2})\s*[\/\-]\s*(\d{1,2})\s*[\/\-]\s*(\d{4})\b/
  );
 
- const fecha=m
- ? `${m[3]}-${m[2]}-${m[1]}`
- : null;
+ if(m){
+  fecha=
+   m[3]+"-"+
+   String(m[2]).padStart(2,"0")+"-"+
+   String(m[1]).padStart(2,"0");
+ }
+
+ // Después busca fechas con el mes escrito
+ if(!fecha){
+
+  const meses={
+   ENERO:"01",
+   FEBRERO:"02",
+   MARZO:"03",
+   ABRIL:"04",
+   MAYO:"05",
+   JUNIO:"06",
+   JULIO:"07",
+   AGOSTO:"08",
+   SEPTIEMBRE:"09",
+   SETIEMBRE:"09",
+   OCTUBRE:"10",
+   NOVIEMBRE:"11",
+   DICIEMBRE:"12"
+  };
+
+  const palabras=t.match(
+   /\b(\d{1,2})\s+DE\s+([A-Z]+)(?:\s+DE\s+(\d{4}))?\b/
+  );
+
+  if(palabras && palabras[3] && meses[palabras[2]]){
+
+   fecha=
+    palabras[3]+"-"+
+    meses[palabras[2]]+"-"+
+    String(palabras[1]).padStart(2,"0");
+
+  }
+ }
 
  const turnos=[
   "PREVIA",
@@ -956,8 +996,8 @@ function metadataOCRV91(texto){
  );
 
  const turno=encontrados.length===1
- ? encontrados[0]
- : null;
+  ? encontrados[0]
+  : null;
 
  const sorteo=t.match(
   /SORTEO\s*(?:N(?:RO|°|º)?\.?\s*)?(\d{3,8})/
@@ -970,57 +1010,6 @@ function metadataOCRV91(texto){
  };
 }
 
-function extraerPrimeraFilaOCRV91(lectura){
-
- const lineas=lectura?.data?.lines || [];
-
- let candidatas=[];
-
- for(const l of lineas){
-
-  const nums=String(l.text || "")
-  .match(/(?<!\d)\d{4}(?!\d)/g) || [];
-
-  if(nums.length>=4){
-
-   candidatas.push({
-    nums,
-    y:l.bbox?.y0 || 0,
-    texto:l.text
-   });
-
-  }
- }
-
- candidatas.sort((a,b)=>a.y-b.y);
-
- if(!candidatas.length){
-
-  return {
-   ok:false,
-   motivo:"No se detectó fila numérica."
-  };
-
- }
-
- const primera=candidatas[0];
-
- if(primera.nums.length!==7){
-
-  return {
-   ok:false,
-   motivo:"La primera fila no contiene exactamente 7 números.",
-   nums:primera.nums
-  };
-
- }
-
- return {
-  ok:true,
-  nums:primera.nums
- };
-
-}
 
 async function iniciarOCRV91_PRIMERA_POSICION(){
 
@@ -1118,19 +1107,55 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
      viewport
     }).promise;
 
-    const lectura=await worker.recognize(canvas);
+    
+// LECTURA COMPLETA DE LA PÁGINA
+const lectura=await worker.recognize(canvas);
 
-    const texto=lectura?.data?.text || "";
-const meta=metadataOCRV91(texto);
+const texto=lectura?.data?.text || "";
 
-if(pagina <= 2){
-  motivos.push(
-    "TEXTO OCR PÁGINA "+pagina+":\n"+
-    texto.slice(0,1800)+
-    "\nFECHA DETECTADA: "+(meta.fecha || "NINGUNA")+
-    "\nTURNO DETECTADO: "+(meta.turno || "NINGUNO")
-  );
+// SEGUNDA LECTURA: ENCABEZADO SUPERIOR
+const altoCabecera=Math.floor(canvas.height*0.55);
+
+const canvasCabecera=document.createElement("canvas");
+
+canvasCabecera.width=canvas.width;
+canvasCabecera.height=altoCabecera;
+
+const ctxCabecera=canvasCabecera.getContext("2d");
+
+ctxCabecera.drawImage(
+ canvas,
+ 0,0,
+ canvas.width,altoCabecera,
+ 0,0,
+ canvas.width,altoCabecera
+);
+
+const lecturaCabecera=await worker.recognize(
+ canvasCabecera
+);
+
+const textoCabecera=
+ lecturaCabecera?.data?.text || "";
+
+const textoCombinado=
+ texto+"\n"+textoCabecera;
+
+const meta=metadataOCRV91(textoCombinado);
+
+if(pagina<=2){
+
+ motivos.push(
+  "DIAGNÓSTICO PÁGINA "+pagina+
+  "\nLECTURA ENCABEZADO:\n"+
+  textoCabecera.slice(0,1200)+
+  "\nFECHA: "+(meta.fecha || "NO DETECTADA")+
+  "\nTURNO: "+(meta.turno || "NO DETECTADO")
+ );
+
 }
+
+
 
     const fila=extraerPrimeraFilaOCRV91(lectura);
 

@@ -915,17 +915,20 @@ function extraerRegistrosPDFV48(texto,pagina){
 
 }
 
-/* ==========================================
-   EMI TESLA PRO — OCR V93
-   RECONOCIMIENTO DE FECHA Y TURNO
-========================================== */
+
+/* =====================================================
+   EMI TESLA PRO — OCR V98
+   SOLO PRIMERA POSICION DE LAS 7 PROVINCIAS
+   Fecha + turno + 7 cuaternos
+   Correntina independiente NO SE TOCA
+===================================================== */
 
 function normalizarTextoOCRV91(t){
   return String(t || "")
     .toUpperCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g,"")
-    .replace(/[|]/g,"I")
+    .replace(/[|]/g," ")
     .replace(/\s+/g," ")
     .trim();
 }
@@ -939,35 +942,31 @@ function fechaISO_OCRV93(dia,mes,anio){
     anio += anio<=79 ? 2000 : 1900;
   }
 
-  const fecha=new Date(anio,mes-1,dia);
+  const f=new Date(anio,mes-1,dia);
 
   if(
-    fecha.getFullYear()!==anio ||
-    fecha.getMonth()!==mes-1 ||
-    fecha.getDate()!==dia
-  ){
-    return null;
-  }
+    f.getFullYear()!==anio ||
+    f.getMonth()!==mes-1 ||
+    f.getDate()!==dia
+  ) return null;
 
   return String(anio).padStart(4,"0")+"-"+
     String(mes).padStart(2,"0")+"-"+
     String(dia).padStart(2,"0");
 }
 
-function detectarFechaOCRV93(texto){
+function detectarFechaOCRV93(texto,anioBase){
   const t=normalizarTextoOCRV91(texto);
 
-  // Fechas numéricas: 27/06/2026, 27.06.26, 27-06-2026
-  const patrones=[
-    /\b(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{2,4})\b/g
-  ];
+  const numerica=t.match(
+    /(?:^|\D)(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{2,4})(?!\d)/
+  );
 
-  for(const patron of patrones){
-    const m=patron.exec(t);
-    if(m){
-      const f=fechaISO_OCRV93(m[1],m[2],m[3]);
-      if(f) return f;
-    }
+  if(numerica){
+    const f=fechaISO_OCRV93(
+      numerica[1],numerica[2],numerica[3]
+    );
+    if(f) return f;
   }
 
   const meses={
@@ -977,15 +976,16 @@ function detectarFechaOCRV93(texto){
     NOVIEMBRE:11,DICIEMBRE:12
   };
 
-  const letras=t.match(
-    /\b(\d{1,2})\s+DE\s+(ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|SETIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE)(?:\s+DE\s+(\d{2,4}))?\b/
+  const m=t.match(
+    /\b(\d{1,2})\s*(?:DE\s*)?(ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|SETIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE)(?:\s+DE\s+(\d{2,4}))?\b/
   );
 
-  if(letras && letras[3]){
+  if(m){
+    const anio=m[3] || anioBase;
+    if(!anio) return null;
+
     return fechaISO_OCRV93(
-      letras[1],
-      meses[letras[2]],
-      letras[3]
+      m[1],meses[m[2]],anio
     );
   }
 
@@ -996,63 +996,52 @@ function detectarTurnoOCRV93(texto){
   const t=normalizarTextoOCRV91(texto);
 
   const reglas=[
-    {
-      turno:"PREVIA",
-      regex:/\bPREVIA\b|\bLA PREVIA\b/
-    },
-    {
-      turno:"PRIMERA",
-      regex:/\bPRIMERA\b|\bLA PRIMERA\b|\bPRIMERA DE LA MANANA\b|\bLA PRIMERA DE LA MANANA\b/
-    },
-    {
-      turno:"MATUTINA",
-      regex:/\bMATUTINA\b|\bLA MATUTINA\b/
-    },
-    {
-      turno:"VESPERTINA",
-      regex:/\bVESPERTINA\b|\bLA VESPERTINA\b/
-    },
-    {
-      turno:"NOCTURNA",
-      regex:/\bNOCTURNA\b|\bLA NOCTURNA\b/
-    }
+    ["PREVIA",/\bPREVIA\b/],
+    ["PRIMERA",/\bPRIMERA\b/],
+    ["MATUTINA",/\bMATUTINA\b/],
+    ["VESPERTINA",/\bVESPERTINA\b/],
+    ["NOCTURNA",/\bNOCTURNA\b/]
   ];
 
-  const encontrados=reglas.filter(r=>r.regex.test(t));
+  const encontrados=reglas.filter(r=>r[1].test(t));
 
-  // Si hay más de un turno mencionado, no adivinar.
   return encontrados.length===1
-    ? encontrados[0].turno
+    ? encontrados[0][0]
     : null;
 }
 
-function metadataOCRV91(texto,pagina){
+function metadataOCRV91(texto,pagina,anioBase){
   const t=normalizarTextoOCRV91(texto);
-
-  const fecha=detectarFechaOCRV93(t);
-  const turno=detectarTurnoOCRV93(t);
 
   const sorteo=t.match(
     /SORTEO\s*(?:N(?:RO|°|º)?\.?\s*)?(\d{3,8})/
   );
 
   return {
-    fecha:fecha,
-    turno:turno,
+    fecha:detectarFechaOCRV93(t,anioBase),
+    turno:detectarTurnoOCRV93(t),
     sorteo:sorteo?sorteo[1]:null
   };
 }
 
+/* -----------------------------------------------------
+   EXTRAER SOLO LA FILA DE POSICION 1:
+   CORRIENTES, CIUDAD, BONAERENSE, SANTA FE,
+   CORDOBA, ENTRE RIOS Y CHACO.
+----------------------------------------------------- */
 
-window.extraerPrimeraFilaOCRV91 = function(lectura){
+window.extraerPrimeraFilaOCRV91=function(lectura){
 
   const lineas=lectura?.data?.lines || [];
   const candidatas=[];
 
   for(const linea of lineas){
 
-    const numeros=String(linea.text || "")
-      .match(/(?<!\d)\d{4}(?!\d)/g) || [];
+    const texto=String(linea.text || "");
+
+    const numeros=texto.match(
+      /(?<!\d)\d{4}(?!\d)/g
+    ) || [];
 
     if(numeros.length===7){
       candidatas.push({
@@ -1067,7 +1056,7 @@ window.extraerPrimeraFilaOCRV91 = function(lectura){
   if(!candidatas.length){
     return {
       ok:false,
-      motivo:"No se encontró una fila exacta de siete números."
+      motivo:"No se encontró una fila con exactamente siete cuaternos."
     };
   }
 
@@ -1076,6 +1065,391 @@ window.extraerPrimeraFilaOCRV91 = function(lectura){
     nums:candidatas[0].numeros
   };
 };
+
+/* -----------------------------------------------------
+   PROCESAMIENTO PDF
+----------------------------------------------------- */
+
+async function iniciarOCRV91_PRIMERA_POSICION(){
+
+  const input=document.getElementById("archivoPDF");
+  const archivo=input?.files?.[0];
+  const progreso=document.getElementById("progresoOCR");
+  const auditoria=document.getElementById("auditoria");
+
+  if(!archivo){
+    alert("Seleccioná el PDF original.");
+    return;
+  }
+
+  if(!window.pdfjsLib || !window.Tesseract){
+    alert("No están disponibles PDF.js o Tesseract.");
+    return;
+  }
+
+  let pdf=null;
+  let worker=null;
+
+  let guardados=0;
+  let actualizados=0;
+  let omitidas=0;
+  let duplicados=0;
+  let motivos=[];
+  let muestrasOCR=[];
+
+  try{
+
+    DETENER_OCR_V48=false;
+
+    await abrirBaseV48();
+
+    const existentes=await leerV48(
+      STORES_V48.historico
+    );
+
+    pdf=await pdfjsLib.getDocument({
+      data:await archivo.arrayBuffer()
+    }).promise;
+
+    worker=await Tesseract.createWorker("spa");
+
+    const anioEncontrado=archivo.name.match(
+      /20\d{2}/
+    );
+
+    const anioBase=anioEncontrado
+      ? anioEncontrado[0]
+      : null;
+
+    const provincias=[
+      "CORRIENTES",
+      "CIUDAD",
+      "BONAERENSE",
+      "SANTA FE",
+      "CORDOBA",
+      "ENTRE RIOS",
+      "CHACO"
+    ];
+
+    const anteriores=new Map();
+
+    for(const r of existentes){
+
+      if(r?.origen!=="OCR_V91_PRIMERA_POSICION"){
+        continue;
+      }
+
+      if(Number(r.posicion)!==1){
+        continue;
+      }
+
+      const clave=String(r.pagina)+"|"+r.provincia;
+
+      if(!anteriores.has(clave)){
+        anteriores.set(clave,r);
+      }
+    }
+
+    for(let pagina=1;pagina<=pdf.numPages;pagina++){
+
+      if(DETENER_OCR_V48) break;
+
+      let page=null;
+      let canvas=null;
+      let canvasCabecera=null;
+      let canvasContraste=null;
+
+      try{
+
+        if(progreso){
+          progreso.innerText=
+            "OCR V98 página "+pagina+"/"+pdf.numPages+
+            " | Nuevos: "+guardados+
+            " | Actualizados: "+actualizados;
+        }
+
+        page=await pdf.getPage(pagina);
+
+        const viewport=page.getViewport({
+          scale:3
+        });
+
+        canvas=document.createElement("canvas");
+        canvas.width=Math.ceil(viewport.width);
+        canvas.height=Math.ceil(viewport.height);
+
+        const ctx=canvas.getContext("2d");
+
+        await page.render({
+          canvasContext:ctx,
+          viewport:viewport
+        }).promise;
+
+        // Lectura completa: sirve para encontrar la primera fila.
+        const lectura=await worker.recognize(canvas);
+        const textoGeneral=lectura?.data?.text || "";
+
+        // Lectura ampliada de encabezado: fecha y turno.
+        const alto=Math.floor(canvas.height*0.65);
+
+        canvasCabecera=document.createElement("canvas");
+        canvasCabecera.width=canvas.width;
+        canvasCabecera.height=alto;
+
+        canvasCabecera.getContext("2d").drawImage(
+          canvas,0,0,canvas.width,alto,
+          0,0,canvas.width,alto
+        );
+
+        const lecturaCabecera=
+          await worker.recognize(canvasCabecera);
+
+        const textoCabecera=
+          lecturaCabecera?.data?.text || "";
+
+        // Segundo reconocimiento con contraste.
+        canvasContraste=document.createElement("canvas");
+        canvasContraste.width=canvas.width;
+        canvasContraste.height=alto;
+
+        const ctx2=canvasContraste.getContext("2d");
+
+        ctx2.drawImage(canvasCabecera,0,0);
+
+        const imagen=ctx2.getImageData(
+          0,0,canvasContraste.width,alto
+        );
+
+        for(let i=0;i<imagen.data.length;i+=4){
+
+          const gris=
+            imagen.data[i]*0.299+
+            imagen.data[i+1]*0.587+
+            imagen.data[i+2]*0.114;
+
+          const valor=gris>155?255:0;
+
+          imagen.data[i]=valor;
+          imagen.data[i+1]=valor;
+          imagen.data[i+2]=valor;
+        }
+
+        ctx2.putImageData(imagen,0,0);
+
+        const lecturaContraste=
+          await worker.recognize(canvasContraste);
+
+        const textoContraste=
+          lecturaContraste?.data?.text || "";
+
+        const textoCombinado=
+          textoGeneral+"\n"+
+          textoCabecera+"\n"+
+          textoContraste;
+
+        const meta=metadataOCRV91(
+          textoCombinado,
+          pagina,
+          anioBase
+        );
+
+        const fila=
+          window.extraerPrimeraFilaOCRV91(lectura);
+
+        if(pagina<=2){
+          muestrasOCR.push(
+            "PAGINA "+pagina+"\n"+
+            textoCombinado.slice(0,2500)
+          );
+        }
+
+        if(!meta.fecha || !meta.turno || !fila.ok){
+
+          omitidas++;
+
+          motivos.push(
+            "Página "+pagina+": "+
+            (!meta.fecha?"fecha no detectada. ":"")+
+            (!meta.turno?"turno no detectado. ":"")+
+            (!fila.ok?fila.motivo:"")
+          );
+
+          continue;
+        }
+
+        // SOLO SI HAY FECHA, TURNO Y SIETE NUMEROS.
+        for(let i=0;i<7;i++){
+
+          const registro={
+            fecha:meta.fecha,
+            turno:meta.turno,
+            sorteo:meta.sorteo,
+            provincia:provincias[i],
+            posicion:1,
+            numero:String(fila.nums[i]).padStart(4,"0"),
+            pagina:pagina,
+            origen:"OCR_V91_PRIMERA_POSICION",
+            estadoValidacion:"PENDIENTE_AUDITORIA"
+          };
+
+          const clave=String(pagina)+"|"+provincias[i];
+          const anterior=anteriores.get(clave);
+
+          if(anterior){
+
+            const mismo=
+              anterior.fecha===registro.fecha &&
+              anterior.turno===registro.turno &&
+              anterior.numero===registro.numero;
+
+            if(mismo){
+              duplicados++;
+              continue;
+            }
+
+            if(
+              anterior.estadoValidacion &&
+              anterior.estadoValidacion!=="PENDIENTE_AUDITORIA"
+            ){
+              motivos.push(
+                "Página "+pagina+" "+provincias[i]+
+                ": conflicto con registro validado."
+              );
+              continue;
+            }
+
+            registro.id=anterior.id;
+
+            await new Promise((resolve,reject)=>{
+
+              const tx=dbV48.transaction(
+                STORES_V48.historico,
+                "readwrite"
+              );
+
+              tx.objectStore(
+                STORES_V48.historico
+              ).put(registro);
+
+              tx.oncomplete=()=>resolve(true);
+              tx.onerror=()=>reject(tx.error);
+              tx.onabort=()=>reject(tx.error);
+            });
+
+            anteriores.set(clave,registro);
+            actualizados++;
+
+          }else{
+
+            await guardarV48(
+              STORES_V48.historico,
+              registro
+            );
+
+            anteriores.set(clave,registro);
+            guardados++;
+          }
+        }
+
+      }catch(error){
+
+        omitidas++;
+
+        motivos.push(
+          "Página "+pagina+": "+error.message
+        );
+
+      }finally{
+
+        if(page){
+          try{page.cleanup();}catch(e){}
+        }
+
+        for(const c of [
+          canvas,
+          canvasCabecera,
+          canvasContraste
+        ]){
+          if(c){
+            c.width=0;
+            c.height=0;
+          }
+        }
+      }
+
+      if(progreso){
+        progreso.innerText=
+          "OCR V98: "+pagina+"/"+pdf.numPages+
+          " | Nuevos: "+guardados+
+          " | Actualizados: "+actualizados+
+          " | Omitidas: "+omitidas;
+      }
+
+      if(pagina%5===0){
+        await new Promise(resolve=>setTimeout(resolve,20));
+      }
+    }
+
+  }catch(error){
+
+    console.error("ERROR OCR V98:",error);
+
+    if(progreso){
+      progreso.innerText="ERROR OCR V98: "+error.message;
+    }
+
+    motivos.push("ERROR GENERAL: "+error.message);
+
+  }finally{
+
+    if(worker){
+      try{await worker.terminate();}catch(e){}
+    }
+
+    if(pdf){
+      try{await pdf.destroy();}catch(e){}
+    }
+
+    try{
+      await actualizarRegistrosV48();
+    }catch(e){
+      console.error("Error actualizando registros:",e);
+    }
+  }
+
+  const resumen=[
+    "AUDITORÍA OCR V98",
+    "MODO: SOLO PRIMERA POSICIÓN",
+    "Registros nuevos: "+guardados,
+    "Registros actualizados: "+actualizados,
+    "Páginas omitidas: "+omitidas,
+    "Duplicados evitados: "+duplicados,
+    "",
+    "Solo se guardan siete números por página.",
+    "Uno por provincia, posición 1.",
+    "Pendientes de auditoría.",
+    "No se validaron automáticamente.",
+    "",
+    "===== TEXTO REAL LEÍDO =====",
+    ...muestrasOCR,
+    "",
+    "===== OBSERVACIONES =====",
+    ...motivos.slice(0,100)
+  ];
+
+  if(auditoria){
+    auditoria.innerText=resumen.join("\n");
+  }
+
+  if(progreso){
+    progreso.innerText=
+      DETENER_OCR_V48
+        ? "OCR V98 detenido."
+        : "OCR V98 terminado. Nuevos: "+
+          guardados+". Actualizados: "+
+          actualizados+". Omitidas: "+omitidas+".";
+  }
+}
 
 
 /* ==========================================

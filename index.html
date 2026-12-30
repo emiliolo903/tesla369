@@ -1108,6 +1108,7 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
   let omitidas=0;
   let duplicados=0;
   let motivos=[];
+let muestrasOCR=[];
 
   try{
 
@@ -1261,6 +1262,13 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
           textoCombinado,
           pagina
         );
+          if(pagina<=2){
+  muestrasOCR.push(
+    "PÁGINA "+pagina+"\n"+
+    textoCombinado.slice(0,2500)
+  );
+          }
+          
 
         const fila=
           window.extraerPrimeraFilaOCRV91(lectura);
@@ -1429,8 +1437,14 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
     "Los registros nuevos y actualizados quedan pendientes de auditoría.",
     "No se validaron automáticamente.",
     "",
+      "",
+"===== TEXTO REAL LEÍDO POR OCR =====",
+...muestrasOCR
+      
     ...motivos.slice(0,100)
   ];
+
+    
 
   if(auditoria){
     auditoria.innerText=resumen.join("\n");
@@ -1494,11 +1508,7 @@ await Tesseract
 
 
 
-for(
-let pagina=1;
-pagina<=pdf.numPages;
-pagina++
-){
+for(let pagina=1;pagina<=Math.min(pdf.numPages,2);pagina++){
 
 
 if(DETENER_OCR_V48)

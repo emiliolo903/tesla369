@@ -1064,277 +1064,282 @@ window.extraerPrimeraFilaOCRV91 = function(lectura){
 
 };
 
+
+/* ==========================================
+   EMI TESLA PRO — OCR V92
+   CARGA HISTÓRICA PRINCIPAL
+   MEMORIA OPTIMIZADA Y REANUDABLE
+========================================== */
+
 async function iniciarOCRV91_PRIMERA_POSICION(){
 
  const input=document.getElementById("archivoPDF");
-
  const archivo=input?.files?.[0];
-
  const progreso=document.getElementById("progresoOCR");
-
  const auditoria=document.getElementById("auditoria");
 
  if(!archivo){
-
-  alert("Seleccioná el PDF original.");
-
-  return;
+   alert("Seleccioná el PDF original.");
+   return;
  }
 
  if(!window.pdfjsLib || !window.Tesseract){
-
-  alert("No están disponibles PDF.js o Tesseract.");
-
-  return;
+   alert("No están disponibles PDF.js o Tesseract.");
+   return;
  }
+
+ let pdf=null;
+ let worker=null;
+
+ let guardados=0;
+ let omitidas=0;
+ let duplicados=0;
+ let motivos=[];
 
  try{
 
-  DETENER_OCR_V48=false;
-
-  if(!dbV48){
+   DETENER_OCR_V48=false;
 
    await abrirBaseV48();
 
-  }
+   const existentes=await leerV48(
+     STORES_V48.historico
+   );
 
-  const existentes=await leerV48(
-   STORES_V48.historico
-  );
+   const ya=new Set(
+     existentes
+       .filter(r=>
+         r?.origen==="OCR_V91_PRIMERA_POSICION"
+       )
+       .map(r=>
+         `${r.fecha}|${r.turno}|${r.provincia}|${r.numero}|${r.pagina}`
+       )
+   );
 
-  const ya=new Set(
-   existentes
-   .filter(r=>r?.origen==="OCR_V91_PRIMERA_POSICION")
-   .map(r=>
-    `${r.fecha}|${r.turno}|${r.provincia}|${r.numero}|${r.pagina}`
-   )
-  );
+   pdf=await pdfjsLib.getDocument({
+     data:await archivo.arrayBuffer()
+   }).promise;
 
-  const pdf=await pdfjsLib.getDocument({
-   data:await archivo.arrayBuffer()
-  }).promise;
+   worker=await Tesseract.createWorker("spa");
 
-  const worker=await Tesseract.createWorker("spa");
-
-  const provincias=[
-   "CORRIENTES",
-   "CIUDAD",
-   "BONAERENSE",
-   "SANTA FE",
-   "CORDOBA",
-   "ENTRE RIOS",
-   "CHACO"
-  ];
-
-  let guardados=0;
-  let omitidas=0;
-  let duplicados=0;
-  let motivos=[];
-
-  try{
+   const provincias=[
+     "CORRIENTES",
+     "CIUDAD",
+     "BONAERENSE",
+     "SANTA FE",
+     "CORDOBA",
+     "ENTRE RIOS",
+     "CHACO"
+   ];
 
    for(let pagina=1;pagina<=pdf.numPages;pagina++){
 
-    if(DETENER_OCR_V48) break;
+     if(DETENER_OCR_V48) break;
 
-    if(progreso){
+     let page=null;
+     let canvas=null;
+     let canvasCabecera=null;
 
-     progreso.innerText=
-     `OCR V91: página ${pagina} / ${pdf.numPages}`;
+     try{
 
-    }
+       if(progreso){
+         progreso.innerText=
+           `OCR V92: página ${pagina}/${pdf.numPages} | Guardados: ${guardados}`;
+       }
 
-    const page=await pdf.getPage(pagina);
+       page=await pdf.getPage(pagina);
 
-    const viewport=page.getViewport({
-     scale:3
-    });
+       const viewport=page.getViewport({
+         scale:2.5
+       });
 
-    const canvas=document.createElement("canvas");
+       canvas=document.createElement("canvas");
+       canvas.width=Math.ceil(viewport.width);
+       canvas.height=Math.ceil(viewport.height);
 
-    canvas.width=Math.ceil(viewport.width);
-    canvas.height=Math.ceil(viewport.height);
+       const contexto=canvas.getContext("2d");
 
-    await page.render({
-     canvasContext:canvas.getContext("2d"),
-     viewport
-    }).promise;
+       await page.render({
+         canvasContext:contexto,
+         viewport
+       }).promise;
 
-    
-// LECTURA COMPLETA DE LA PÁGINA
-const lectura=await worker.recognize(canvas);
+       const lectura=await worker.recognize(canvas);
 
-const texto=lectura?.data?.text || "";
+       const texto=lectura?.data?.text || "";
 
-// SEGUNDA LECTURA: ENCABEZADO SUPERIOR
-const altoCabecera=Math.floor(canvas.height*0.55);
+       const alto=Math.floor(canvas.height*0.55);
 
-const canvasCabecera=document.createElement("canvas");
+       canvasCabecera=document.createElement("canvas");
+       canvasCabecera.width=canvas.width;
+       canvasCabecera.height=alto;
 
-canvasCabecera.width=canvas.width;
-canvasCabecera.height=altoCabecera;
+       canvasCabecera.getContext("2d").drawImage(
+         canvas,
+         0,0,
+         canvas.width,alto,
+         0,0,
+         canvas.width,alto
+       );
 
-const ctxCabecera=canvasCabecera.getContext("2d");
+       const lecturaCabecera=
+         await worker.recognize(canvasCabecera);
 
-ctxCabecera.drawImage(
- canvas,
- 0,0,
- canvas.width,altoCabecera,
- 0,0,
- canvas.width,altoCabecera
-);
+       const textoCombinado=
+         texto+"\n"+(lecturaCabecera?.data?.text || "");
 
-const lecturaCabecera=await worker.recognize(
- canvasCabecera
-);
+       const meta=metadataOCRV91(
+         textoCombinado,
+         pagina
+       );
 
-const textoCabecera=
- lecturaCabecera?.data?.text || "";
+       const fila=
+         window.extraerPrimeraFilaOCRV91(lectura);
 
-const textoCombinado=
- texto+"\n"+textoCabecera;
+       if(!meta.fecha || !meta.turno || !fila.ok){
 
-const meta=metadataOCRV91(textoCombinado,pagina);
+         omitidas++;
 
-if(pagina<=2){
+         motivos.push(
+           `Página ${pagina}: `+
+           (!meta.fecha?"fecha no detectada. ":"")+
+           (!meta.turno?"turno no detectado. ":"")+
+           (!fila.ok?fila.motivo:"")
+         );
 
- motivos.push(
-  "DIAGNÓSTICO PÁGINA "+pagina+
-  "\nLECTURA ENCABEZADO:\n"+
-  textoCabecera.slice(0,1200)+
-  "\nFECHA: "+(meta.fecha || "NO DETECTADA")+
-  "\nTURNO: "+(meta.turno || "NO DETECTADO")
- );
+         continue;
+       }
 
-}
+       for(let i=0;i<7;i++){
 
+         const registro={
+           fecha:meta.fecha,
+           turno:meta.turno,
+           sorteo:meta.sorteo,
+           provincia:provincias[i],
+           posicion:1,
+           numero:String(fila.nums[i]).padStart(4,"0"),
+           pagina:pagina,
+           origen:"OCR_V91_PRIMERA_POSICION",
+           estadoValidacion:"PENDIENTE_AUDITORIA"
+         };
 
+         const clave=
+           `${registro.fecha}|${registro.turno}|${registro.provincia}|${registro.numero}|${registro.pagina}`;
 
-    const fila=window.extraerPrimeraFilaOCRV91(lectura);
+         if(ya.has(clave)){
+           duplicados++;
+           continue;
+         }
 
-    if(!meta.fecha || !meta.turno || !fila.ok){
+         await guardarV48(
+           STORES_V48.historico,
+           registro
+         );
 
-     omitidas++;
+         ya.add(clave);
+         guardados++;
+       }
 
-     motivos.push(
-      `Página ${pagina}: `+
-      (!meta.fecha?"fecha dudosa. ":"")+
-      (!meta.turno?"turno dudoso. ":"")+
-      (!fila.ok?fila.motivo:"")
-     );
+     }catch(error){
 
-     continue;
+       omitidas++;
 
-    }
+       motivos.push(
+         `Página ${pagina}: ${error.message}`
+       );
 
-    for(let i=0;i<7;i++){
+     }finally{
 
-     const registro={
+       // LIBERAR MEMORIA DE CADA PÁGINA
 
-      fecha:meta.fecha,
+       if(page){
+         try{ page.cleanup(); }catch(e){}
+       }
 
-      turno:meta.turno,
+       if(canvas){
+         canvas.width=0;
+         canvas.height=0;
+       }
 
-      sorteo:meta.sorteo,
-
-      provincia:provincias[i],
-
-      posicion:1,
-
-      numero:String(fila.nums[i]).padStart(4,"0"),
-
-      pagina:pagina,
-
-      origen:"OCR_V91_PRIMERA_POSICION",
-
-      estadoValidacion:"PENDIENTE_AUDITORIA"
-
-     };
-
-     const clave=
-      `${registro.fecha}|${registro.turno}|${registro.provincia}|${registro.numero}|${registro.pagina}`;
-
-     if(ya.has(clave)){
-
-      duplicados++;
-
-      continue;
+       if(canvasCabecera){
+         canvasCabecera.width=0;
+         canvasCabecera.height=0;
+       }
 
      }
 
-     await guardarV48(
-      STORES_V48.historico,
-      registro
-     );
+     // ACTUALIZAR ESTADO DURANTE LA CARGA
 
-     ya.add(clave);
+     if(progreso){
+       progreso.innerText=
+         `OCR V92: ${pagina}/${pdf.numPages} páginas | `+
+         `${guardados} registros nuevos | `+
+         `${omitidas} omitidas`;
+     }
 
-     guardados++;
-
-    }
+     if(pagina%5===0){
+       await new Promise(resolve=>setTimeout(resolve,20));
+     }
 
    }
 
-  }finally{
-
-   await worker.terminate();
-
-  }
-
-  const resumen=[
-
-   "AUDITORÍA OCR V91",
-
-   "MODO: PRIMERA POSICIÓN",
-
-   "Páginas PDF: "+pdf.numPages,
-
-   "Registros guardados: "+guardados,
-
-   "Páginas omitidas: "+omitidas,
-
-   "Duplicados evitados: "+duplicados,
-
-   "",
-
-   "Los registros nuevos están separados por origen OCR_V91_PRIMERA_POSICION.",
-
-   "Todavía no se incorporan automáticamente al aprendizaje del Robot.",
-
-   "",
-
-   ...motivos.slice(0,100)
-
-  ];
-
-  if(auditoria){
-
-   auditoria.innerText=resumen.join("\n");
-
-  }
-
-  if(progreso){
-
-   progreso.innerText=
-   `OCR terminado. Guardados: ${guardados}. Omitidos: ${omitidas}.`;
-
-  }
-
-  await actualizarRegistrosV48();
-
  }catch(error){
 
-  console.error("ERROR OCR V91:",error);
+   console.error("ERROR OCR V92:",error);
 
-  if(progreso){
+   if(progreso){
+     progreso.innerText="ERROR OCR V92: "+error.message;
+   }
 
-   progreso.innerText="ERROR OCR: "+error.message;
+ }finally{
 
-  }
+   if(worker){
+     try{ await worker.terminate(); }catch(e){}
+   }
+
+   if(pdf){
+     try{ await pdf.destroy(); }catch(e){}
+   }
+
+   try{
+     await actualizarRegistrosV48();
+   }catch(e){
+     console.error("Error actualizando registros:",e);
+   }
 
  }
 
-     }
+ const resumen=[
+   "AUDITORÍA OCR V92",
+   "MODO: PRIMERA POSICIÓN",
+   "Registros nuevos: "+guardados,
+   "Páginas omitidas: "+omitidas,
+   "Duplicados evitados: "+duplicados,
+   "",
+   "Los registros se guardan en la base histórica principal.",
+   "La IA principal puede consultar el histórico al generar sus análisis.",
+   "Los registros quedan pendientes de auditoría.",
+   "",
+   ...motivos.slice(0,100)
+ ];
+
+ if(auditoria){
+   auditoria.innerText=resumen.join("\n");
+ }
+
+ if(progreso){
+   progreso.innerText=
+     DETENER_OCR_V48
+       ? `OCR detenido. Guardados: ${guardados}.`
+       : `OCR terminado. Guardados: ${guardados}. Omitidos: ${omitidas}.`;
+ }
+
+}
+
+     
+
+  
 
 async function iniciarOCR(){
 

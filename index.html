@@ -1121,8 +1121,16 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
     const lectura=await worker.recognize(canvas);
 
     const texto=lectura?.data?.text || "";
+const meta=metadataOCRV91(texto);
 
-    const meta=metadataOCRV91(texto);
+if(pagina <= 2){
+  motivos.push(
+    "TEXTO OCR PÁGINA "+pagina+":\n"+
+    texto.slice(0,1800)+
+    "\nFECHA DETECTADA: "+(meta.fecha || "NINGUNA")+
+    "\nTURNO DETECTADO: "+(meta.turno || "NINGUNO")
+  );
+}
 
     const fila=extraerPrimeraFilaOCRV91(lectura);
 

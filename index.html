@@ -17710,6 +17710,151 @@ async function conectar(){
  return info;
 }
 
+
+/* =========================================================
+   PUENTE OCR → ROBOT DIRECTOR V2
+   Valida bloques completos de 7 provincias y entrena.
+========================================================= */
+
+async function validarOCRYEntrenar(){
+
+ await abrirBaseV48();
+
+ const registros=await leerV48(STORES_V48.historico);
+
+ const provinciasEsperadas=[
+  "CORRIENTES",
+  "CIUDAD",
+  "BONAERENSE",
+  "SANTA FE",
+  "CORDOBA",
+  "ENTRE RIOS",
+  "CHACO"
+ ];
+
+ const grupos=new Map();
+
+ for(const r of registros){
+
+  if(r.origen!=="OCR_V91_PRIMERA_POSICION")continue;
+  if(Number(r.posicion)!==1)continue;
+  if(normalizar(r.estadoValidacion)!=="PENDIENTE_AUDITORIA")continue;
+
+  const fecha=fechaISO(r.fecha);
+  const turno=normalizar(r.turno);
+  const pagina=String(r.pagina??"");
+
+  if(!fecha || !TURNOS.includes(turno) || !pagina)continue;
+
+  const clave=fecha+"|"+turno+"|"+pagina;
+
+  if(!grupos.has(clave))grupos.set(clave,[]);
+  grupos.get(clave).push(r);
+ }
+
+ const completos=[];
+ let incompletos=0;
+
+ for(const [clave,grupo] of grupos){
+
+  if(grupo.length!==7){
+   incompletos++;
+   continue;
+  }
+
+  const vistos=new Set();
+  let correcto=true;
+
+  for(const r of grupo){
+
+   const provincia=normalizar(r.provincia);
+   const numero=String(r.numero??"").replace(/\D/g,"");
+
+   if(
+    !provinciasEsperadas.includes(provincia) ||
+    vistos.has(provincia) ||
+    !/^\d{4}$/.test(numero)
+   ){
+    correcto=false;
+    break;
+   }
+
+   vistos.add(provincia);
+  }
+
+  if(
+   correcto &&
+   vistos.size===7 &&
+   provinciasEsperadas.every(p=>vistos.has(p))
+  ){
+   completos.push(grupo);
+  }else{
+   incompletos++;
+  }
+ }
+
+ if(!completos.length){
+  throw new Error(
+   "No hay bloques OCR pendientes con exactamente siete provincias completas. No se modificó ningún registro."
+  );
+ }
+
+ const total=completos.reduce((n,g)=>n+g.length,0);
+
+ const aceptar=confirm(
+  "Se encontraron "+completos.length+
+  " bloques completos ("+total+" cuaternos).\n\n"+
+  "IMPORTANTE: confirmá solamente si comparaste los siete números, fecha y turno con el PDF original.\n\n"+
+  "¿Validar estos registros y habilitar el aprendizaje del Robot?"
+ );
+
+ if(!aceptar){
+  return {
+   estado:"CANCELADO",
+   registrosModificados:0,
+   bloquesEncontrados:completos.length
+  };
+ }
+
+ const tx=dbV48.transaction(
+  STORES_V48.historico,
+  "readwrite"
+ );
+
+ const tabla=tx.objectStore(STORES_V48.historico);
+
+ for(const grupo of completos){
+  for(const r of grupo){
+   tabla.put({
+    ...r,
+    estadoValidacion:"VALIDADO_OCR",
+    fechaValidacion:new Date().toISOString(),
+    validadoParaRobot:"RD_V2"
+   });
+  }
+ }
+
+ await new Promise((resolve,reject)=>{
+  tx.oncomplete=()=>resolve();
+  tx.onerror=()=>reject(tx.error);
+  tx.onabort=()=>reject(tx.error);
+ });
+
+ // Reconectar para reconstruir el histórico de entrenamiento.
+ const estadoRobot=await conectar();
+
+ return {
+  estado:"OCR VALIDADO Y ROBOT ACTUALIZADO",
+  bloquesValidados:completos.length,
+  registrosValidados:total,
+  bloquesIncompletos:incompletos,
+  registrosValidosRobot:estadoRobot.registrosValidos,
+  registrosPendientes:estadoRobot.registrosPendientes,
+  provincias:provinciasEsperadas
+ };
+}
+
+    
 /* ---------------------------------------------------------
    GENERAR PREDICCIÓN
 --------------------------------------------------------- */
@@ -17974,6 +18119,12 @@ function instalarPanel(){
    GENERAR PRINCIPAL Y APOYO
   </button>
 
+  
+<button id="RD_V2_VALIDAR_OCR" class="sec">
+ VALIDAR OCR Y ENTRENAR ROBOT
+</button>
+
+
   <button id="RD_V2_BACKTEST" class="sec">
    PROBAR EFECTIVIDAD HISTÓRICA
   </button>
@@ -18031,6 +18182,24 @@ function instalarPanel(){
   });
  };
 
+    
+$("RD_V2_VALIDAR_OCR").onclick=function(){
+ accion(this,async()=>{
+  const resultado=await validarOCRYEntrenar();
+
+  if(resultado.estado==="CANCELADO"){
+   estadoLabel.textContent="VALIDACIÓN CANCELADA";
+  }else{
+   estadoLabel.textContent=
+    "ROBOT ACTUALIZADO · "+
+    resultado.registrosValidosRobot+" REGISTROS VÁLIDOS";
+  }
+
+  return resultado;
+ });
+};
+    
+    
  $("RD_V2_BACKTEST").onclick=function(){
   accion(this,async()=>{
    estadoLabel.textContent="Ejecutando prueba cronológica...";
@@ -18053,6 +18222,7 @@ function instalarPanel(){
 
 window.RD_V2={
  conectar,
+ validarOCRYEntrenar,
  generar,
  backtest,
  estado,

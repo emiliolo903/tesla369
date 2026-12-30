@@ -343,6 +343,10 @@ EMI TESLA PRO V48 LISTO...
 Sin auditoría todavía
 
 </div>
+    
+<button type="button" onclick="auditarHistoricoOCR_V90()">
+  📋 AUDITAR BASE HISTÓRICA (SOLO LECTURA)
+</button>    
 
 
 </div>
@@ -17918,7 +17922,258 @@ Esperando conexión...
   );
 
 })();
+/* =====================================================
+   AUDITORÍA HISTÓRICA V90 — SOLO LECTURA
+   No agrega, modifica ni elimina registros.
+===================================================== */
 
+async function auditarHistoricoOCR_V90(){
+
+  const salida = document.getElementById("auditoria");
+
+  if(salida){
+    salida.textContent = "Auditando la base histórica...";
+  }
+
+  try{
+
+    await abrirBaseV48();
+
+    const datos = await leerV48(STORES_V48.historico);
+
+    const provincias = [
+      "CORRIENTES",
+      "CIUDAD",
+      "BONAERENSE",
+      "SANTA FE",
+      "CORDOBA",
+      "ENTRE RIOS",
+      "CHACO"
+    ];
+
+    const turnos = [
+      "PREVIA",
+      "PRIMERA",
+      "MATUTINA",
+      "VESPERTINA",
+      "NOCTURNA"
+    ];
+
+    const porOrigen = new Map();
+    const porProvincia = new Map();
+    const porTurno = new Map();
+
+    const grupos = new Map();
+    const paginasOCR = new Set();
+
+    let ocr = 0;
+    let manual = 0;
+    let otros = 0;
+    let sinPagina = 0;
+    let invalidos = 0;
+
+    for(const d of (datos || [])){
+
+      const origen = String(
+        d.origen || "SIN_ORIGEN"
+      ).toUpperCase();
+
+      const prov = String(
+        d.provincia || "SIN_PROVINCIA"
+      ).trim().toUpperCase();
+
+      const turno = String(
+        d.turno || "SIN_TURNO"
+      ).trim().toUpperCase();
+
+      const numero = String(
+        d.numero ?? ""
+      ).replace(/\D/g,"");
+
+      porOrigen.set(
+        origen,
+        (porOrigen.get(origen) || 0) + 1
+      );
+
+      porProvincia.set(
+        prov,
+        (porProvincia.get(prov) || 0) + 1
+      );
+
+      porTurno.set(
+        turno,
+        (porTurno.get(turno) || 0) + 1
+      );
+
+      if(
+        !/^\d{4}$/.test(numero) ||
+        !provincias.includes(prov) ||
+        !turnos.includes(turno)
+      ){
+        invalidos++;
+      }
+
+      if(origen.includes("OCR")){
+
+        ocr++;
+
+        if(
+          d.pagina !== undefined &&
+          d.pagina !== null
+        ){
+          paginasOCR.add(String(d.pagina));
+        }else{
+          sinPagina++;
+        }
+
+      }else if(origen.includes("MANUAL")){
+
+        manual++;
+
+      }else{
+
+        otros++;
+
+      }
+
+      const fecha = String(
+        d.fecha || "SIN_FECHA"
+      );
+
+      const clave = [
+        fecha,
+        turno,
+        prov
+      ].join("|");
+
+      if(!grupos.has(clave)){
+        grupos.set(clave,new Set());
+      }
+
+      grupos.get(clave).add(numero);
+
+    }
+
+    let clavesConMasDeUnNumero = 0;
+    let clavesUnNumero = 0;
+    let clavesSinNumero = 0;
+
+    for(const conjunto of grupos.values()){
+
+      if(conjunto.size > 1){
+        clavesConMasDeUnNumero++;
+      }else if(conjunto.size === 1){
+        clavesUnNumero++;
+      }else{
+        clavesSinNumero++;
+      }
+
+    }
+
+    const ordenar = mapa => {
+
+      return [...mapa.entries()]
+        .sort((a,b) => b[1] - a[1])
+        .map(([k,v]) => `${k}: ${v}`)
+        .join("\n") || "Sin datos";
+
+    };
+
+    const informe = [
+
+      "AUDITORÍA V90 — SOLO LECTURA",
+
+      "No se modificó ni eliminó ningún registro.",
+
+      "",
+
+      `REGISTROS TOTALES: ${(datos || []).length}`,
+
+      `OCR: ${ocr}`,
+
+      `MANUALES: ${manual}`,
+
+      `OTROS / SIN ORIGEN: ${otros}`,
+
+      `PÁGINAS OCR DISTINTAS REGISTRADAS: ${paginasOCR.size}`,
+
+      `REGISTROS OCR SIN NÚMERO DE PÁGINA: ${sinPagina}`,
+
+      `REGISTROS CON CAMPOS O VALORES INVÁLIDOS: ${invalidos}`,
+
+      "",
+
+      `CLAVES FECHA + TURNO + PROVINCIA: ${grupos.size}`,
+
+      `CLAVES CON UN SOLO NÚMERO: ${clavesUnNumero}`,
+
+      `CLAVES CON MÁS DE UN NÚMERO (CONFLICTO): ${clavesConMasDeUnNumero}`,
+
+      `CLAVES SIN NÚMERO: ${clavesSinNumero}`,
+
+      "",
+
+      "POR ORIGEN:",
+
+      ordenar(porOrigen),
+
+      "",
+
+      "POR PROVINCIA:",
+
+      ordenar(porProvincia),
+
+      "",
+
+      "POR TURNO:",
+
+      ordenar(porTurno),
+
+      "",
+
+      "IMPORTANTE: una clave con un solo número no demuestra por sí sola que sea primera posición. Para confirmarlo hay que contrastar la fila 1° del PDF."
+
+    ].join("\n");
+
+    if(salida){
+      salida.textContent = informe;
+    }
+
+    console.info(informe);
+
+    return {
+      total: (datos || []).length,
+      ocr,
+      manual,
+      otros,
+      invalidos,
+      claves: grupos.size,
+      clavesUnNumero,
+      clavesConMasDeUnNumero,
+      paginasOCR: paginasOCR.size
+    };
+
+  }catch(e){
+
+    const mensaje =
+      "ERROR EN AUDITORÍA: " +
+      (e?.message || e);
+
+    if(salida){
+      salida.textContent = mensaje;
+    }
+
+    console.error(e);
+
+    return {
+      ok:false,
+      error:mensaje
+    };
+
+  }
+
+          }
+    
 </script>
 
 </body>

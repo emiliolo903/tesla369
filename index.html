@@ -1010,18 +1010,18 @@ async function extraerPrimeraFilaOCR99(canvas, worker) {
   if (!canvas || !canvas.width || !canvas.height) {
     return { ok: false, motivo: "Página sin imagen." };
   }
+const columnas = [
+  [0.065, 0.118],
+  [0.192, 0.118],
+  [0.318, 0.118],
+  [0.445, 0.118],
+  [0.571, 0.118],
+  [0.698, 0.118],
+  [0.825, 0.118]
+];
 
-  // Límites interiores de las siete casillas del PDF.
-  // Cada casilla se procesa individualmente.
-  const columnas = [
-    [0.072, 0.096],
-    [0.199, 0.096],
-    [0.325, 0.096],
-    [0.452, 0.096],
-    [0.578, 0.096],
-    [0.705, 0.096],
-    [0.832, 0.096]
-  ];
+const y = Math.floor(canvas.height * 0.268);
+const h = Math.floor(canvas.height * 0.043);
 
   // Franja vertical de la primera fila, sin tomar la segunda.
   const y = Math.floor(canvas.height * 0.278);

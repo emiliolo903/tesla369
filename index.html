@@ -1117,25 +1117,53 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
     return;
   }
 
-  let pdf=null;
-  let worker=null;
-  let guardados=0;
-  let actualizados=0;
-  let omitidas=0;
-  let duplicados=0;
-  const motivos=[];
-  const muestras=[];
+  let pdf=null, worker=null;
+  let guardados=0, actualizados=0, omitidas=0, duplicados=0;
+  const motivos=[], muestras=[];
 
   try{
     DETENER_OCR_V48=false;
-
     await abrirBaseV48();
-
     const existentes=await leerV48(STORES_V48.historico);
 
     pdf=await pdfjsLib.getDocument({
-      data:await archivo.arrayBuffer()
+      data:await archivo.arrayBuffer(),
+      isEvalSupported:false
     }).promise;
+
+    const entrada=prompt(
+      "El PDF tiene "+pdf.numPages+" páginas.\n"+
+      "Escribí TODAS para procesarlas completas, 37 para una página,\n"+
+      "o 20-45 para un rango. (Por defecto: TODAS)",
+      "TODAS"
+    );
+
+    if(entrada===null){
+      await pdf.destroy();
+      return;
+    }
+
+    let desde=1, hasta=pdf.numPages;
+    const rango=String(entrada||"TODAS").trim().toUpperCase();
+
+    if(rango!=="TODAS" && rango!==""){
+      const m=rango.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+
+      if(!m){
+        alert("Rango incorrecto. Usá TODAS, 37 o 20-45.");
+        await pdf.destroy();
+        return;
+      }
+
+      desde=Number(m[1]);
+      hasta=Number(m[2]||m[1]);
+
+      if(desde<1 || hasta>pdf.numPages || desde>hasta){
+        alert("El rango debe estar entre 1 y "+pdf.numPages+".");
+        await pdf.destroy();
+        return;
+      }
+    }
 
     worker=await Tesseract.createWorker("spa");
 
@@ -1153,137 +1181,138 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
       anteriores.set(String(r.pagina)+"|"+r.provincia,r);
     }
 
-for(let pagina=1;pagina<=pdf.numPages;pagina++){
+    for(let pagina=desde;pagina<=hasta;pagina++){
 
       if(DETENER_OCR_V48) break;
 
-      let page=null;
-      let canvas=null;
-      let cabecera=null;
+      let page=null, canvas=null, cabecera=null, fechaCanvas=null;
 
       try{
         if(progreso){
-          progreso.innerText=`OCR V99: página ${pagina}/${pdf.numPages}`;
+          progreso.innerText=
+            `OCR: página ${pagina}/${hasta} (rango ${desde}-${hasta})`;
         }
 
         page=await pdf.getPage(pagina);
 
-        const viewport=page.getViewport({scale:3});
+        const viewport=page.getViewport({scale:2});
 
         canvas=document.createElement("canvas");
         canvas.width=Math.ceil(viewport.width);
         canvas.height=Math.ceil(viewport.height);
 
+        const contexto=canvas.getContext("2d",{willReadFrequently:true});
+
+        if(!contexto){
+          throw new Error("No se pudo crear el lienzo de la página.");
+        }
+
         await page.render({
-          canvasContext:canvas.getContext("2d"),
+          canvasContext:contexto,
           viewport
         }).promise;
-const alto=Math.floor(canvas.height*0.75);
 
-cabecera=document.createElement("canvas");
-cabecera.width=canvas.width;
-cabecera.height=alto;
+        // LECTURA DEL ENCABEZADO
+        const alto=Math.floor(canvas.height*0.75);
 
-cabecera.getContext("2d").drawImage(
-  canvas,0,0,canvas.width,alto,
-  0,0,canvas.width,alto
-);
+        cabecera=document.createElement("canvas");
+        cabecera.width=canvas.width;
+        cabecera.height=alto;
 
-const lecturaCabecera=await worker.recognize(cabecera);
-const texto=lecturaCabecera?.data?.text || "";
-        
-// LEER FECHA DESDE SU CASILLA EN LA CABECERA
-const fechaCanvas=document.createElement("canvas");
+        cabecera.getContext("2d").drawImage(
+          canvas,0,0,canvas.width,alto,
+          0,0,canvas.width,alto
+        );
 
-const fx=Math.floor(canvas.width*0.515);
-const fy=Math.floor(canvas.height*0.185);
-const fw=Math.floor(canvas.width*0.235);
-const fh=Math.floor(canvas.height*0.045);
+        await worker.setParameters({
+          tessedit_pageseg_mode:"3",
+          tessedit_char_whitelist:""
+        });
 
-fechaCanvas.width=fw*3;
-fechaCanvas.height=fh*3;
+        const lecturaCabecera=await worker.recognize(cabecera);
+        const texto=lecturaCabecera?.data?.text||"";
 
-const fctx=fechaCanvas.getContext("2d");
-fctx.imageSmoothingEnabled=false;
+        // LECTURA DE FECHA
+        fechaCanvas=document.createElement("canvas");
 
-fctx.drawImage(
-  canvas,fx,fy,fw,fh,
-  0,0,fechaCanvas.width,fechaCanvas.height
-);
+        const fx=Math.floor(canvas.width*0.515);
+        const fy=Math.floor(canvas.height*0.185);
+        const fw=Math.floor(canvas.width*0.235);
+        const fh=Math.floor(canvas.height*0.045);
 
-await worker.setParameters({
-  tessedit_pageseg_mode:"7",
-  tessedit_char_whitelist:"0123456789/.-"
-});
+        fechaCanvas.width=fw*3;
+        fechaCanvas.height=fh*3;
 
-const lecturaFecha=await worker.recognize(fechaCanvas);
-const textoFecha=lecturaFecha?.data?.text || "";
+        const fctx=fechaCanvas.getContext("2d");
+        fctx.imageSmoothingEnabled=false;
 
-const fecha=detectarFechaOCR99(
-  texto+"\n"+textoFecha,
-  archivo
-);
+        fctx.drawImage(
+          canvas,fx,fy,fw,fh,
+          0,0,fechaCanvas.width,fechaCanvas.height
+        );
 
-await worker.setParameters({
-  tessedit_pageseg_mode:"3",
-  tessedit_char_whitelist:""
-});
+        await worker.setParameters({
+          tessedit_pageseg_mode:"7",
+          tessedit_char_whitelist:"0123456789/.-"
+        });
 
-const turno=detectarTurnoOCR99(texto);
+        const lecturaFecha=await worker.recognize(fechaCanvas);
 
-// LEER LAS SIETE CASILLAS DE LA PRIMERA FILA
-const fila=await extraerPrimeraFilaOCR99(canvas,worker);
-// CONTROL OBLIGATORIO ANTES DE GUARDAR
-          
-if(
-  !fila ||
-  fila.ok!==true ||
-  !Array.isArray(fila.nums) ||
-  fila.nums.length!==7
-){
-  omitidas++;
+        const fecha=detectarFechaOCR99(
+          texto+"\n"+(lecturaFecha?.data?.text||""),
+          archivo
+        );
 
-  motivos.push(
-    "Página "+pagina+": "+
-    (fila?.motivo || "Primera fila incompleta.")
-  );
+        await worker.setParameters({
+          tessedit_pageseg_mode:"3",
+          tessedit_char_whitelist:""
+        });
 
-  continue;
-}
+        const turno=detectarTurnoOCR99(texto);
 
+        // LEER LAS SIETE CASILLAS DE LA PRIMERA FILA
+        const fila=await extraerPrimeraFilaOCR99(canvas,worker);
 
-if(!fecha || !turno){
+        if(
+          !fila ||
+          fila.ok!==true ||
+          !Array.isArray(fila.nums) ||
+          fila.nums.length!==7
+        ){
+          omitidas++;
+          motivos.push(
+            "Página "+pagina+": "+
+            (fila?.motivo||"Primera fila incompleta.")
+          );
+          continue;
+        }
 
-  omitidas++;
+        if(!fecha || !turno){
+          omitidas++;
+          motivos.push(
+            "Página "+pagina+": "+
+            (!fecha?"FECHA NO DETECTADA. ":"")+
+            (!turno?"TURNO NO DETECTADO.":"")
+          );
+          continue;
+        }
 
-  motivos.push(
-    "Página "+pagina+": "+
-    (!fecha ? "FECHA NO DETECTADA. " : "")+
-    (!turno ? "TURNO NO DETECTADO." : "")
-  );
+        if(fila.nums.some(n=>!/^\d{4}$/.test(String(n)))){
+          omitidas++;
+          motivos.push(
+            "Página "+pagina+": cuaternos inválidos; no se guardó."
+          );
+          continue;
+        }
 
-  continue;
-}
-          
+        muestras.push(
+          "PÁGINA "+pagina+" | "+fecha+" | "+turno+
+          "\n"+fila.nums.join(" | ")
+        );
 
-if(fila.nums.some(n=>!/^\d{4}$/.test(String(n)))){
-  omitidas++;
+        // PREPARAR LOS SIETE REGISTROS
+        const operaciones=[];
 
-  motivos.push(
-    "Página "+pagina+
-    ": hay cuaternos inválidos. No se guardó."
-  );
-
-  continue;
-      }
-          
-muestras.push(
-  "PAGINA "+pagina+
-  "\nFECHA: "+fecha+
-  "\nTURNO: "+turno+
-  "\nPRIMERA FILA: "+fila.nums.join(" | ")
-);
-          
         for(let i=0;i<7;i++){
 
           const registro={
@@ -1300,59 +1329,102 @@ muestras.push(
           const clave=String(pagina)+"|"+provincias[i];
           const anterior=anteriores.get(clave);
 
-          if(anterior){
-            if(
-              anterior.fecha===registro.fecha &&
-              anterior.turno===registro.turno &&
-              anterior.numero===registro.numero
-            ){
-              duplicados++;
-              continue;
-            }
-
-            if(
-              anterior.estadoValidacion &&
-              anterior.estadoValidacion!=="PENDIENTE_AUDITORIA"
-            ){
-              motivos.push(
-                "Página "+pagina+" "+provincias[i]+
-                ": registro validado, no se modificó."
-              );
-              continue;
-            }
-
-            registro.id=anterior.id;
-
-            await new Promise((resolve,reject)=>{
-              const tx=dbV48.transaction(
-                STORES_V48.historico,"readwrite"
-              );
-
-              tx.objectStore(STORES_V48.historico).put(registro);
-
-              tx.oncomplete=()=>resolve();
-              tx.onerror=()=>reject(tx.error);
-              tx.onabort=()=>reject(tx.error);
-            });
-
-            actualizados++;
-          }else{
-            await guardarV48(STORES_V48.historico,registro);
-            guardados++;
+          if(
+            anterior &&
+            anterior.fecha===registro.fecha &&
+            anterior.turno===registro.turno &&
+            anterior.numero===registro.numero
+          ){
+            duplicados++;
+            continue;
           }
 
-          anteriores.set(clave,registro);
+          if(
+            anterior &&
+            anterior.estadoValidacion &&
+            anterior.estadoValidacion!=="PENDIENTE_AUDITORIA"
+          ){
+            motivos.push(
+              "Página "+pagina+" "+provincias[i]+
+              ": registro validado; se conservó sin cambios."
+            );
+            continue;
+          }
+
+          if(anterior && anterior.id!==undefined){
+            registro.id=anterior.id;
+            operaciones.push({
+              tipo:"put",
+              registro,
+              clave
+            });
+          }else{
+            operaciones.push({
+              tipo:"add",
+              registro,
+              clave
+            });
+          }
+        }
+
+        // GUARDAR LOS SIETE JUNTOS EN UNA TRANSACCIÓN
+        if(operaciones.length){
+
+          await new Promise((resolve,reject)=>{
+
+            const tx=dbV48.transaction(
+              STORES_V48.historico,
+              "readwrite"
+            );
+
+            const tabla=tx.objectStore(STORES_V48.historico);
+
+            for(const op of operaciones){
+              if(op.tipo==="put"){
+                tabla.put(op.registro);
+              }else{
+                tabla.add(op.registro);
+              }
+            }
+
+            tx.oncomplete=()=>resolve(true);
+
+            tx.onerror=()=>{
+              reject(tx.error||new Error("Error guardando la página."));
+            };
+
+            tx.onabort=()=>{
+              reject(tx.error||new Error("Se canceló el guardado."));
+            };
+
+          });
+
+          for(const op of operaciones){
+            anteriores.set(op.clave,op.registro);
+
+            if(op.tipo==="put"){
+              actualizados++;
+            }else{
+              guardados++;
+            }
+          }
         }
 
       }catch(error){
+
         omitidas++;
-        motivos.push("Página "+pagina+": "+error.message);
+
+        motivos.push(
+          "Página "+pagina+": "+(error?.message||error)
+        );
+
       }finally{
+
         if(page){
           try{page.cleanup();}catch(e){}
         }
 
-        for(const c of [canvas,cabecera]){
+        for(const c of [fechaCanvas,cabecera,canvas]){
           if(c){
             c.width=0;
             c.height=0;
@@ -1360,15 +1432,20 @@ muestras.push(
         }
       }
 
-      if(pagina%5===0){
-        await new Promise(resolve=>setTimeout(resolve,20));
-      }
+      // LIBERAR TIEMPO PARA EL CELULAR
+      await new Promise(resolve=>setTimeout(resolve,35));
     }
 
   }catch(error){
-    console.error("ERROR OCR V99:",error);
-    motivos.push("ERROR GENERAL: "+error.message);
+
+    console.error("ERROR OCR:",error);
+
+    motivos.push(
+      "ERROR GENERAL: "+(error?.message||error)
+    );
+
   }finally{
+
     if(worker){
       try{await worker.terminate();}catch(e){}
     }
@@ -1380,20 +1457,21 @@ muestras.push(
     try{
       await actualizarRegistrosV48();
     }catch(e){
-      motivos.push("Error actualizando registros: "+e.message);
+      motivos.push(
+        "Error actualizando registros: "+(e?.message||e)
+      );
     }
   }
 
   const resumen=[
-    "AUDITORÍA OCR V99",
-    "MODO: PRIMERA POSICIÓN — 7 PROVINCIAS",
+    "AUDITORÍA OCR — PRIMERA POSICIÓN / 7 PROVINCIAS",
     "Registros nuevos: "+guardados,
     "Registros actualizados: "+actualizados,
     "Páginas omitidas: "+omitidas,
     "Duplicados evitados: "+duplicados,
     "",
-    "Solo posición 1. Siete cuaternos por página.",
-    "Registros pendientes de auditoría.",
+    "Solo posición 1: siete cuaternos por página.",
+    "Registros nuevos quedan PENDIENTES_AUDITORIA.",
     "",
     "===== MUESTRAS OCR =====",
     ...muestras,
@@ -1402,17 +1480,20 @@ muestras.push(
     ...motivos.slice(0,100)
   ];
 
-  if(auditoria) auditoria.innerText=resumen.join("\n");
+  if(auditoria){
+    auditoria.innerText=resumen.join("\n");
+  }
 
   if(progreso){
     progreso.innerText=
       DETENER_OCR_V48
-        ?"OCR V99 detenido."
-        :"OCR V99 terminado. Nuevos: "+guardados+
+        ?"OCR detenido. Procesadas hasta la página indicada."
+        :"OCR finalizado. Nuevos: "+guardados+
          ". Actualizados: "+actualizados+
          ". Omitidas: "+omitidas+".";
   }
-}
+              }
+
 
 
 

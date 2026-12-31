@@ -1010,17 +1010,17 @@ async function extraerPrimeraFilaOCR99(canvas, worker) {
   }
 
   const columnas = [
-    [0.065, 0.118],
-    [0.192, 0.118],
-    [0.318, 0.118],
-    [0.445, 0.118],
-    [0.571, 0.118],
-    [0.698, 0.118],
-    [0.825, 0.118]
+    [0.078, 0.095],
+    [0.205, 0.095],
+    [0.332, 0.095],
+    [0.459, 0.095],
+    [0.586, 0.095],
+    [0.713, 0.095],
+    [0.840, 0.095]
   ];
 
-  const y = Math.floor(canvas.height * 0.268);
-  const h = Math.floor(canvas.height * 0.043);
+  const y = Math.floor(canvas.height * 0.273);
+  const h = Math.floor(canvas.height * 0.039);
 
   const nums = [];
   const lecturas = [];
@@ -1064,6 +1064,9 @@ async function extraerPrimeraFilaOCR99(canvas, worker) {
 
       lecturas.push("Casilla " + (i + 1) + ": " + digitos);
 
+      recorte.width = 0;
+      recorte.height = 0;
+
       if (digitos.length !== 4) {
         return {
           ok: false,
@@ -1074,9 +1077,6 @@ async function extraerPrimeraFilaOCR99(canvas, worker) {
       }
 
       nums.push(digitos);
-
-      recorte.width = 0;
-      recorte.height = 0;
     }
 
     return {
@@ -1098,7 +1098,6 @@ async function extraerPrimeraFilaOCR99(canvas, worker) {
     });
   }
 }
-
 
 
 

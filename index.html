@@ -1153,7 +1153,7 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
       anteriores.set(String(r.pagina)+"|"+r.provincia,r);
     }
 
-for(let pagina=1;pagina<=Math.min(pdf.numPages,2);pagina++){
+for(let pagina=1;pagina<=pdf.numPages;pagina++){
 
       if(DETENER_OCR_V48) break;
 

@@ -1178,26 +1178,20 @@ for(let pagina=1;pagina<=pdf.numPages;pagina++){
           canvasContext:canvas.getContext("2d"),
           viewport
         }).promise;
+const alto=Math.floor(canvas.height*0.75);
 
-        const lectura=await worker.recognize(canvas);
-        const textoGeneral=lectura?.data?.text || "";
+cabecera=document.createElement("canvas");
+cabecera.width=canvas.width;
+cabecera.height=alto;
 
-        const alto=Math.floor(canvas.height*0.75);
+cabecera.getContext("2d").drawImage(
+  canvas,0,0,canvas.width,alto,
+  0,0,canvas.width,alto
+);
 
-        cabecera=document.createElement("canvas");
-        cabecera.width=canvas.width;
-        cabecera.height=alto;
-
-        cabecera.getContext("2d").drawImage(
-          canvas,0,0,canvas.width,alto,
-          0,0,canvas.width,alto
-        );
-
-        const lecturaCabecera=await worker.recognize(cabecera);
-        const textoCabecera=lecturaCabecera?.data?.text || "";
-
-        const texto=textoGeneral+"\n"+textoCabecera;
-
+const lecturaCabecera=await worker.recognize(cabecera);
+const texto=lecturaCabecera?.data?.text || "";
+        
 // LEER FECHA DESDE SU CASILLA EN LA CABECERA
 const fechaCanvas=document.createElement("canvas");
 

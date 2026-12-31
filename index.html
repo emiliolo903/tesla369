@@ -1153,9 +1153,47 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
         const lecturaCabecera=await worker.recognize(cabecera);
         const textoCabecera=lecturaCabecera?.data?.text || "";
 
-        const texto=textoGeneral+"\n"+textoCabecera;
+        
+const texto=textoGeneral+"\n"+textoCabecera;
 
-        const fecha=detectarFechaOCR99(texto,archivo);
+// LECTURA INDEPENDIENTE DEL RECUADRO FECHA
+const fechaCanvas=document.createElement("canvas");
+
+const fx=Math.floor(canvas.width*0.43);
+const fy=Math.floor(canvas.height*0.18);
+const fw=Math.floor(canvas.width*0.32);
+const fh=Math.floor(canvas.height*0.09);
+
+fechaCanvas.width=fw*2;
+fechaCanvas.height=fh*2;
+
+const fctx=fechaCanvas.getContext("2d");
+fctx.imageSmoothingEnabled=false;
+fctx.drawImage(
+  canvas,
+  fx,fy,fw,fh,
+  0,0,fechaCanvas.width,fechaCanvas.height
+);
+
+await worker.setParameters({
+  tessedit_pageseg_mode:"7",
+  tessedit_char_whitelist:"0123456789/.-"
+});
+
+const lecturaFecha=await worker.recognize(fechaCanvas);
+
+await worker.setParameters({
+  tessedit_pageseg_mode:"3",
+  tessedit_char_whitelist:""
+});
+
+const textoFecha=lecturaFecha?.data?.text || "";
+
+const fecha=detectarFechaOCR99(
+  texto+"\n"+textoFecha,
+  archivo
+);
+
         const turno=detectarTurnoOCR99(texto);
         const fila=extraerPrimeraFilaOCR99(lectura);
 

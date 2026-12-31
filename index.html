@@ -930,6 +930,7 @@ function normalizarOCR99(t){
     .trim();
 }
 
+
 function fechaValidaOCR99(d,m,a){
   d=Number(d);
   m=Number(m);
@@ -939,73 +940,56 @@ function fechaValidaOCR99(d,m,a){
 
   const f=new Date(a,m-1,d);
 
-  if(f.getFullYear()!==a || f.getMonth()!==m-1 ||
+  if(f.getFullYear()!==a ||
+     f.getMonth()!==m-1 ||
      f.getDate()!==d) return null;
 
   return `${a}-${String(m).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
 }
 
-
 function detectarFechaOCR99(texto,archivo){
   const t=normalizarOCR99(texto);
-  const nombre=archivo?.name || "";
 
-  // Fecha numérica en el contenido.
-  let m=t.match(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/);
+  // Primero buscar la fecha identificada por FECHA.
+  let m=t.match(/FECHA\s*[:\-]?\s*(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/);
+
   if(m){
     const f=fechaValidaOCR99(m[1],m[2],m[3]);
     if(f) return f;
   }
 
-  // Fecha escrita con el mes en letras.
-  const meses={
-    ENERO:1,FEBRERO:2,MARZO:3,ABRIL:4,
-    MAYO:5,JUNIO:6,JULIO:7,AGOSTO:8,
-    SEPTIEMBRE:9,SETIEMBRE:9,OCTUBRE:10,
-    NOVIEMBRE:11,DICIEMBRE:12
-  };
+  // Si no aparece la etiqueta, aceptar una fecha
+  // solamente cuando hay una única fecha identificable.
+  const fechas=[...t.matchAll(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/g)];
+  const validas=[];
 
-  m=t.match(/\b(\d{1,2})\s*(?:DE\s*)?(ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|SETIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE)(?:\s+DE\s+(\d{4}))?\b/);
-
-  if(m){
-    const anio=m[3] || (nombre.match(/\b20\d{2}\b/) || [])[0];
-    if(anio){
-      const f=fechaValidaOCR99(m[1],meses[m[2]],anio);
-      if(f) return f;
-    }
+  for(const x of fechas){
+    const f=fechaValidaOCR99(x[1],x[2],x[3]);
+    if(f && !validas.includes(f)) validas.push(f);
   }
 
-  // Fecha completa en el nombre del PDF.
-  m=nombre.match(/\b(\d{1,2})[._-](\d{1,2})[._-](\d{2,4})\b/);
-  if(m){
-    const f=fechaValidaOCR99(m[1],m[2],m[3]);
-    if(f) return f;
-  }
-
-  // Nombre de archivo con formato YYYYMMDD.
-  m=nombre.match(/\b(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b/);
-  if(m){
-    const f=fechaValidaOCR99(m[3],m[2],m[1]);
-    if(f) return f;
-  }
+  if(validas.length===1) return validas[0];
 
   return null;
 }
 
-  
-
 function detectarTurnoOCR99(texto){
   const t=normalizarOCR99(texto);
 
-  const encontrados=[
-    ["PREVIA",/\bPREVIA\b/],
-    ["PRIMERA",/\bPRIMERA\b/],
-    ["MATUTINA",/\bMATUTINA\b/],
-    ["VESPERTINA",/\bVESPERTINA\b/],
-    ["NOCTURNA",/\bNOCTURNA\b/]
-  ].filter(x=>x[1].test(t));
+  const turnos=[
+    "PREVIA",
+    "PRIMERA",
+    "MATUTINA",
+    "VESPERTINA",
+    "NOCTURNA"
+  ];
 
-  return encontrados.length===1 ? encontrados[0][0] : null;
+  const encontrados=turnos.filter(turno=>
+    new RegExp("\\b"+turno+"\\b").test(t)
+  );
+
+  // Si aparecen varios turnos, no inventar cuál corresponde.
+  return encontrados.length===1 ? encontrados[0] : null;
 }
 
 function extraerPrimeraFilaOCR99(lectura){
@@ -1013,11 +997,12 @@ function extraerPrimeraFilaOCR99(lectura){
   const candidatas=[];
 
   for(const linea of lineas){
-    const nums=String(linea.text || "").match(/\b\d{4}\b/g) || [];
+    const nums=String(linea.text || "")
+      .match(/\b\d{4}\b/g) || [];
 
-    if(nums.length===7){
+    if(nums.length>=7){
       candidatas.push({
-        nums,
+        nums:nums.slice(0,7),
         y:linea.bbox?.y0 ?? 0
       });
     }
@@ -1029,7 +1014,7 @@ function extraerPrimeraFilaOCR99(lectura){
     return {ok:true,nums:candidatas[0].nums};
   }
 
-  // Respaldo: agrupar palabras OCR por altura de la fila.
+  // Respaldo: agrupar números detectados por altura y posición.
   const palabras=lectura?.data?.words || [];
   const grupos=[];
 
@@ -1039,27 +1024,39 @@ function extraerPrimeraFilaOCR99(lectura){
     if(!/^\d{4}$/.test(numero)) continue;
 
     const y=palabra.bbox?.y0 ?? 0;
+    const x=palabra.bbox?.x0 ?? 0;
+
     let grupo=grupos.find(g=>Math.abs(g.y-y)<25);
 
     if(!grupo){
-      grupo={y,nums:[]};
+      grupo={y,items:[]};
       grupos.push(grupo);
     }
 
-    if(!grupo.nums.includes(numero)) grupo.nums.push(numero);
+    if(!grupo.items.some(v=>v.numero===numero && Math.abs(v.x-x)<5)){
+      grupo.items.push({numero,x});
+    }
   }
 
   grupos.sort((a,b)=>a.y-b.y);
 
-  const fila=grupos.find(g=>g.nums.length===7);
+  for(const grupo of grupos){
+    grupo.items.sort((a,b)=>a.x-b.x);
 
-  if(fila) return {ok:true,nums:fila.nums};
+    if(grupo.items.length>=7){
+      return {
+        ok:true,
+        nums:grupo.items.slice(0,7).map(v=>v.numero)
+      };
+    }
+  }
 
   return {
     ok:false,
-    motivo:"No se pudieron identificar exactamente siete cuaternos en la primera fila."
+    motivo:"No se identificaron los siete cuaternos de la primera fila."
   };
 }
+
 
 async function iniciarOCRV91_PRIMERA_POSICION(){
 

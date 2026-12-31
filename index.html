@@ -1099,8 +1099,6 @@ async function extraerPrimeraFilaOCR99(canvas, worker) {
   }
 }
 
-
-
 async function iniciarOCRV91_PRIMERA_POSICION(){
 
   const archivo=document.getElementById("archivoPDF")?.files?.[0];
@@ -1230,7 +1228,7 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
         });
 
         const lecturaCabecera=await worker.recognize(cabecera);
-        const texto=lecturaCabecera?.data?.text||"";
+        let texto=lecturaCabecera?.data?.text||"";
 
         // LECTURA DE FECHA
         fechaCanvas=document.createElement("canvas");
@@ -1258,17 +1256,32 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
 
         const lecturaFecha=await worker.recognize(fechaCanvas);
 
-        const fecha=detectarFechaOCR99(
-          texto+"\n"+(lecturaFecha?.data?.text||""),
-          archivo
-        );
+        let textoCompleto=texto+"\n"+(lecturaFecha?.data?.text||"");
+        let fecha=detectarFechaOCR99(textoCompleto,archivo);
 
         await worker.setParameters({
           tessedit_pageseg_mode:"3",
           tessedit_char_whitelist:""
         });
 
-        const turno=detectarTurnoOCR99(texto);
+        let turno=detectarTurnoOCR99(texto);
+
+        // REINTENTO SI FALTA FECHA O TURNO
+        if(!fecha || !turno){
+          const lecturaCompleta=await worker.recognize(canvas);
+          const textoPagina=lecturaCompleta?.data?.text||"";
+
+          textoCompleto+="\n"+textoPagina;
+          texto+="\n"+textoPagina;
+
+          if(!fecha){
+            fecha=detectarFechaOCR99(textoCompleto,archivo);
+          }
+
+          if(!turno){
+            turno=detectarTurnoOCR99(texto);
+          }
+        }
 
         // LEER LAS SIETE CASILLAS DE LA PRIMERA FILA
         const fila=await extraerPrimeraFilaOCR99(canvas,worker);
@@ -1353,12 +1366,15 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
 
           if(anterior && anterior.id!==undefined){
             registro.id=anterior.id;
+
             operaciones.push({
               tipo:"put",
               registro,
               clave
             });
+
           }else{
+
             operaciones.push({
               tipo:"add",
               registro,
@@ -1367,7 +1383,7 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
           }
         }
 
-        // GUARDAR LOS SIETE JUNTOS EN UNA TRANSACCIÓN
+        // GUARDAR LOS REGISTROS EN UNA TRANSACCIÓN
         if(operaciones.length){
 
           await new Promise((resolve,reject)=>{
@@ -1432,7 +1448,6 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
         }
       }
 
-      // LIBERAR TIEMPO PARA EL CELULAR
       await new Promise(resolve=>setTimeout(resolve,35));
     }
 
@@ -1492,9 +1507,7 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
          ". Actualizados: "+actualizados+
          ". Omitidas: "+omitidas+".";
   }
-              }
-
-
+            }
 
 
 async function iniciarOCR(){

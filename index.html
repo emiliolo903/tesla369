@@ -992,69 +992,58 @@ function detectarTurnoOCR99(texto){
   return encontrados.length===1 ? encontrados[0] : null;
 }
 
-function extraerPrimeraFilaOCR99(lectura){
-  const lineas=lectura?.data?.lines || [];
-  const candidatas=[];
+async function extraerPrimeraFilaOCR99(canvas,worker){
+  // Centros horizontales de las siete provincias.
+  const centros=[
+    0.127, 0.254, 0.381, 0.508,
+    0.635, 0.761, 0.882
+  ];
 
-  for(const linea of lineas){
-    const nums=String(linea.text || "")
-      .match(/\b\d{4}\b/g) || [];
+  const nums=[];
 
-    if(nums.length>=7){
-      candidatas.push({
-        nums:nums.slice(0,7),
-        y:linea.bbox?.y0 ?? 0
-      });
-    }
-  }
+  for(let i=0;i<centros.length;i++){
+    const x=Math.floor((centros[i]-0.052)*canvas.width);
+    const y=Math.floor(0.265*canvas.height);
+    const w=Math.floor(0.104*canvas.width);
+    const h=Math.floor(0.042*canvas.height);
 
-  candidatas.sort((a,b)=>a.y-b.y);
+    const recorte=document.createElement("canvas");
+    recorte.width=w*3;
+    recorte.height=h*3;
 
-  if(candidatas.length){
-    return {ok:true,nums:candidatas[0].nums};
-  }
+    const ctx=recorte.getContext("2d");
+    ctx.imageSmoothingEnabled=false;
+    ctx.drawImage(
+      canvas,x,y,w,h,
+      0,0,recorte.width,recorte.height
+    );
 
-  // Respaldo: agrupar números detectados por altura y posición.
-  const palabras=lectura?.data?.words || [];
-  const grupos=[];
+    await worker.setParameters({
+      tessedit_pageseg_mode:"8",
+      tessedit_char_whitelist:"0123456789"
+    });
 
-  for(const palabra of palabras){
-    const numero=String(palabra.text || "").replace(/\D/g,"");
+    const lecturaCelda=await worker.recognize(recorte);
+    const texto=String(lecturaCelda?.data?.text || "");
+    const encontrados=texto.match(/\d{4}/g) || [];
 
-    if(!/^\d{4}$/.test(numero)) continue;
-
-    const y=palabra.bbox?.y0 ?? 0;
-    const x=palabra.bbox?.x0 ?? 0;
-
-    let grupo=grupos.find(g=>Math.abs(g.y-y)<25);
-
-    if(!grupo){
-      grupo={y,items:[]};
-      grupos.push(grupo);
-    }
-
-    if(!grupo.items.some(v=>v.numero===numero && Math.abs(v.x-x)<5)){
-      grupo.items.push({numero,x});
-    }
-  }
-
-  grupos.sort((a,b)=>a.y-b.y);
-
-  for(const grupo of grupos){
-    grupo.items.sort((a,b)=>a.x-b.x);
-
-    if(grupo.items.length>=7){
+    if(encontrados.length!==1){
       return {
-        ok:true,
-        nums:grupo.items.slice(0,7).map(v=>v.numero)
+        ok:false,
+        motivo:"No se pudo leer correctamente la casilla "+(i+1)+
+          " de la primera fila. Lectura: "+texto.trim()
       };
     }
+
+    nums.push(encontrados[0]);
   }
 
-  return {
-    ok:false,
-    motivo:"No se identificaron los siete cuaternos de la primera fila."
-  };
+  await worker.setParameters({
+    tessedit_pageseg_mode:"3",
+    tessedit_char_whitelist:""
+  });
+
+  return {ok:true,nums};
 }
 
 
@@ -1153,25 +1142,24 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
         const lecturaCabecera=await worker.recognize(cabecera);
         const textoCabecera=lecturaCabecera?.data?.text || "";
 
-        
-const texto=textoGeneral+"\n"+textoCabecera;
+        const texto=textoGeneral+"\n"+textoCabecera;
 
-// LECTURA INDEPENDIENTE DEL RECUADRO FECHA
+// LEER FECHA DESDE SU CASILLA EN LA CABECERA
 const fechaCanvas=document.createElement("canvas");
 
-const fx=Math.floor(canvas.width*0.43);
-const fy=Math.floor(canvas.height*0.18);
-const fw=Math.floor(canvas.width*0.32);
-const fh=Math.floor(canvas.height*0.09);
+const fx=Math.floor(canvas.width*0.515);
+const fy=Math.floor(canvas.height*0.185);
+const fw=Math.floor(canvas.width*0.235);
+const fh=Math.floor(canvas.height*0.045);
 
-fechaCanvas.width=fw*2;
-fechaCanvas.height=fh*2;
+fechaCanvas.width=fw*3;
+fechaCanvas.height=fh*3;
 
 const fctx=fechaCanvas.getContext("2d");
 fctx.imageSmoothingEnabled=false;
+
 fctx.drawImage(
-  canvas,
-  fx,fy,fw,fh,
+  canvas,fx,fy,fw,fh,
   0,0,fechaCanvas.width,fechaCanvas.height
 );
 
@@ -1181,12 +1169,6 @@ await worker.setParameters({
 });
 
 const lecturaFecha=await worker.recognize(fechaCanvas);
-
-await worker.setParameters({
-  tessedit_pageseg_mode:"3",
-  tessedit_char_whitelist:""
-});
-
 const textoFecha=lecturaFecha?.data?.text || "";
 
 const fecha=detectarFechaOCR99(
@@ -1194,29 +1176,16 @@ const fecha=detectarFechaOCR99(
   archivo
 );
 
-        const turno=detectarTurnoOCR99(texto);
-        const fila=extraerPrimeraFilaOCR99(lectura);
+await worker.setParameters({
+  tessedit_pageseg_mode:"3",
+  tessedit_char_whitelist:""
+});
 
-        if(pagina<=3){
-          muestras.push(
-            "PAGINA "+pagina+
-            "\nFECHA: "+(fecha || "NO DETECTADA")+
-            "\nTURNO: "+(turno || "NO DETECTADO")+
-            "\nPRIMERA FILA: "+(fila.ok?fila.nums.join(" | "):fila.motivo)+
-            "\n"+texto.slice(0,1800)
-          );
-        }
+const turno=detectarTurnoOCR99(texto);
 
-        if(!fecha || !turno || !fila.ok){
-          omitidas++;
-          motivos.push(
-            "Página "+pagina+": "+
-            (!fecha?"fecha no detectada. ":"")+
-            (!turno?"turno no detectado. ":"")+
-            (!fila.ok?fila.motivo:"")
-          );
-          continue;
-        }
+// LEER LAS SIETE CASILLAS DE LA PRIMERA FILA
+const fila=await extraerPrimeraFilaOCR99(canvas,worker);
+
 
         for(let i=0;i<7;i++){
 

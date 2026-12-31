@@ -1005,71 +1005,110 @@ function detectarTurnoOCR99(texto){
   
 
 
-async function extraerPrimeraFilaOCR99(canvas,worker){
 
-  if(!canvas || !canvas.width || !canvas.height){
-    return {ok:false,motivo:"Página sin imagen."};
+async function extraerPrimeraFilaOCR99(canvas, worker) {
+  if (!canvas || !canvas.width || !canvas.height) {
+    return { ok: false, motivo: "Página sin imagen." };
   }
 
-  // Recortar la franja completa de la posición 1.
-  const x=Math.floor(canvas.width*0.045);
-  const y=Math.floor(canvas.height*0.265);
-  const w=Math.floor(canvas.width*0.91);
-  const h=Math.floor(canvas.height*0.055);
+  // Límites interiores de las siete casillas del PDF.
+  // Cada casilla se procesa individualmente.
+  const columnas = [
+    [0.072, 0.096],
+    [0.199, 0.096],
+    [0.325, 0.096],
+    [0.452, 0.096],
+    [0.578, 0.096],
+    [0.705, 0.096],
+    [0.832, 0.096]
+  ];
 
-  const recorte=document.createElement("canvas");
-  recorte.width=w*3;
-  recorte.height=h*3;
+  // Franja vertical de la primera fila, sin tomar la segunda.
+  const y = Math.floor(canvas.height * 0.278);
+  const h = Math.floor(canvas.height * 0.039);
 
-  const ctx=recorte.getContext("2d");
+  const nums = [];
+  const lecturas = [];
 
-  if(!ctx){
-    return {ok:false,motivo:"No se pudo crear el recorte."};
-  }
+  try {
+    await worker.setParameters({
+      tessedit_pageseg_mode: "8",
+      tessedit_char_whitelist: "0123456789",
+      user_defined_dpi: "300",
+      classify_bln_numeric_mode: "1"
+    });
 
-  ctx.imageSmoothingEnabled=true;
-  ctx.imageSmoothingQuality="high";
+    for (let i = 0; i < columnas.length; i++) {
+      const x = Math.floor(canvas.width * columnas[i][0]);
+      const w = Math.floor(canvas.width * columnas[i][1]);
 
-  ctx.drawImage(
-    canvas,x,y,w,h,
-    0,0,recorte.width,recorte.height
-  );
+      const recorte = document.createElement("canvas");
+      recorte.width = w * 4;
+      recorte.height = h * 4;
 
-  await worker.setParameters({
-    tessedit_pageseg_mode:"6",
-    tessedit_char_whitelist:"0123456789"
-  });
+      const ctx = recorte.getContext("2d");
 
-  const resultado=await worker.recognize(recorte);
+      if (!ctx) {
+        return {
+          ok: false,
+          motivo: "No se pudo crear la casilla " + (i + 1)
+        };
+      }
 
-  const texto=String(
-    resultado?.data?.text || ""
-  );
+      ctx.imageSmoothingEnabled = false;
 
-  // Recuperar los siete cuaternos en orden.
-  const numeros=texto.match(/\d{4}/g) || [];
+      ctx.drawImage(
+        canvas,
+        x, y, w, h,
+        0, 0, recorte.width, recorte.height
+      );
 
-  recorte.width=0;
-  recorte.height=0;
+      const resultado = await worker.recognize(recorte);
+      const texto = String(resultado?.data?.text || "");
 
-  await worker.setParameters({
-    tessedit_pageseg_mode:"3",
-    tessedit_char_whitelist:""
-  });
+      // Extraer solamente dígitos.
+      const digitos = texto.replace(/[^0-9]/g, "");
 
-  if(numeros.length!==7){
+      lecturas.push(
+        "Casilla " + (i + 1) + ": " + digitos
+      );
+
+      if (digitos.length !== 4) {
+        return {
+          ok: false,
+          motivo:
+            "Casilla " + (i + 1) +
+            " incorrecta. Lectura: " + digitos +
+            ". " + lecturas.join(" | ")
+        };
+      }
+
+      nums.push(digitos);
+
+      recorte.width = 0;
+      recorte.height = 0;
+    }
+
     return {
-      ok:false,
-      motivo:"La franja de primera posición devolvió "+
-        numeros.length+" números: "+texto.trim()
+      ok: true,
+      nums: nums,
+      detalle: lecturas
     };
-  }
 
-  return {
-    ok:true,
-    nums:numeros
-  };
+  } catch (error) {
+    return {
+      ok: false,
+      motivo: "Error leyendo primera fila: " + error.message
+    };
+
+  } finally {
+    await worker.setParameters({
+      tessedit_pageseg_mode: "3",
+      tessedit_char_whitelist: ""
+    });
+  }
 }
+
 
 
 async function iniciarOCRV91_PRIMERA_POSICION(){
@@ -1124,7 +1163,7 @@ async function iniciarOCRV91_PRIMERA_POSICION(){
       anteriores.set(String(r.pagina)+"|"+r.provincia,r);
     }
 
-    for(let pagina=1;pagina<=pdf.numPages;pagina++){
+for(let pagina=1;pagina<=Math.min(pdf.numPages,2);pagina++){
 
       if(DETENER_OCR_V48) break;
 

@@ -973,77 +973,102 @@ function detectarFechaOCR99(texto,archivo){
   return null;
 }
 
+
 function detectarTurnoOCR99(texto){
+
   const t=normalizarOCR99(texto);
 
-  const turnos=[
-    "PREVIA",
-    "PRIMERA",
-    "MATUTINA",
-    "VESPERTINA",
-    "NOCTURNA"
-  ];
+  // Priorizar el título del extracto.
+  if(/EXTRACTO\s+(?:LA\s+)?PRIMERA/.test(t)){
+    return "PRIMERA";
+  }
 
-  const encontrados=turnos.filter(turno=>
-    new RegExp("\\b"+turno+"\\b").test(t)
-  );
+  if(/EXTRACTO\s+PREVIA/.test(t)){
+    return "PREVIA";
+  }
 
-  // Si aparecen varios turnos, no inventar cuál corresponde.
-  return encontrados.length===1 ? encontrados[0] : null;
+  if(/EXTRACTO\s+MATUTINA/.test(t)){
+    return "MATUTINA";
+  }
+
+  if(/EXTRACTO\s+VESPERTINA/.test(t)){
+    return "VESPERTINA";
+  }
+
+  if(/EXTRACTO\s+NOCTURNA/.test(t)){
+    return "NOCTURNA";
+  }
+
+  return null;
 }
+    
+  
+
 
 async function extraerPrimeraFilaOCR99(canvas,worker){
-  // Centros horizontales de las siete provincias.
-  const centros=[
-    0.127, 0.254, 0.381, 0.508,
-    0.635, 0.761, 0.882
-  ];
 
-  const nums=[];
-
-  for(let i=0;i<centros.length;i++){
-    const x=Math.floor((centros[i]-0.052)*canvas.width);
-    const y=Math.floor(0.265*canvas.height);
-    const w=Math.floor(0.104*canvas.width);
-    const h=Math.floor(0.042*canvas.height);
-
-    const recorte=document.createElement("canvas");
-    recorte.width=w*3;
-    recorte.height=h*3;
-
-    const ctx=recorte.getContext("2d");
-    ctx.imageSmoothingEnabled=false;
-    ctx.drawImage(
-      canvas,x,y,w,h,
-      0,0,recorte.width,recorte.height
-    );
-
-    await worker.setParameters({
-      tessedit_pageseg_mode:"8",
-      tessedit_char_whitelist:"0123456789"
-    });
-
-    const lecturaCelda=await worker.recognize(recorte);
-    const texto=String(lecturaCelda?.data?.text || "");
-    const encontrados=texto.match(/\d{4}/g) || [];
-
-    if(encontrados.length!==1){
-      return {
-        ok:false,
-        motivo:"No se pudo leer correctamente la casilla "+(i+1)+
-          " de la primera fila. Lectura: "+texto.trim()
-      };
-    }
-
-    nums.push(encontrados[0]);
+  if(!canvas || !canvas.width || !canvas.height){
+    return {ok:false,motivo:"Página sin imagen."};
   }
+
+  // Recortar la franja completa de la posición 1.
+  const x=Math.floor(canvas.width*0.045);
+  const y=Math.floor(canvas.height*0.265);
+  const w=Math.floor(canvas.width*0.91);
+  const h=Math.floor(canvas.height*0.055);
+
+  const recorte=document.createElement("canvas");
+  recorte.width=w*3;
+  recorte.height=h*3;
+
+  const ctx=recorte.getContext("2d");
+
+  if(!ctx){
+    return {ok:false,motivo:"No se pudo crear el recorte."};
+  }
+
+  ctx.imageSmoothingEnabled=true;
+  ctx.imageSmoothingQuality="high";
+
+  ctx.drawImage(
+    canvas,x,y,w,h,
+    0,0,recorte.width,recorte.height
+  );
+
+  await worker.setParameters({
+    tessedit_pageseg_mode:"6",
+    tessedit_char_whitelist:"0123456789"
+  });
+
+  const resultado=await worker.recognize(recorte);
+
+  const texto=String(
+    resultado?.data?.text || ""
+  );
+
+  // Recuperar los siete cuaternos en orden.
+  const numeros=texto.match(/\d{4}/g) || [];
+
+  recorte.width=0;
+  recorte.height=0;
 
   await worker.setParameters({
     tessedit_pageseg_mode:"3",
     tessedit_char_whitelist:""
   });
 
-  return {ok:true,nums};
+  if(numeros.length!==7){
+    return {
+      ok:false,
+      motivo:"La franja de primera posición devolvió "+
+        numeros.length+" números: "+texto.trim()
+    };
+  }
+
+  return {
+    ok:true,
+    nums:numeros
+  };
 }
 
 
@@ -1203,16 +1228,20 @@ if(
   continue;
 }
 
+
 if(!fecha || !turno){
+
   omitidas++;
 
   motivos.push(
-    "Página "+pagina+
-    ": falta fecha o turno. No se guardó."
+    "Página "+pagina+": "+
+    (!fecha ? "FECHA NO DETECTADA. " : "")+
+    (!turno ? "TURNO NO DETECTADO." : "")
   );
 
   continue;
 }
+          
 
 if(fila.nums.some(n=>!/^\d{4}$/.test(String(n)))){
   omitidas++;
@@ -1224,7 +1253,14 @@ if(fila.nums.some(n=>!/^\d{4}$/.test(String(n)))){
 
   continue;
       }
-
+          
+muestras.push(
+  "PAGINA "+pagina+
+  "\nFECHA: "+fecha+
+  "\nTURNO: "+turno+
+  "\nPRIMERA FILA: "+fila.nums.join(" | ")
+);
+          
         for(let i=0;i<7;i++){
 
           const registro={

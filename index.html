@@ -1004,28 +1004,23 @@ function detectarTurnoOCR99(texto){
     
   
 
-
-
 async function extraerPrimeraFilaOCR99(canvas, worker) {
   if (!canvas || !canvas.width || !canvas.height) {
     return { ok: false, motivo: "Página sin imagen." };
   }
-const columnas = [
-  [0.065, 0.118],
-  [0.192, 0.118],
-  [0.318, 0.118],
-  [0.445, 0.118],
-  [0.571, 0.118],
-  [0.698, 0.118],
-  [0.825, 0.118]
-];
 
-const y = Math.floor(canvas.height * 0.268);
-const h = Math.floor(canvas.height * 0.043);
+  const columnas = [
+    [0.065, 0.118],
+    [0.192, 0.118],
+    [0.318, 0.118],
+    [0.445, 0.118],
+    [0.571, 0.118],
+    [0.698, 0.118],
+    [0.825, 0.118]
+  ];
 
-  // Franja vertical de la primera fila, sin tomar la segunda.
-  const y = Math.floor(canvas.height * 0.278);
-  const h = Math.floor(canvas.height * 0.039);
+  const y = Math.floor(canvas.height * 0.268);
+  const h = Math.floor(canvas.height * 0.043);
 
   const nums = [];
   const lecturas = [];
@@ -1065,19 +1060,14 @@ const h = Math.floor(canvas.height * 0.043);
 
       const resultado = await worker.recognize(recorte);
       const texto = String(resultado?.data?.text || "");
-
-      // Extraer solamente dígitos.
       const digitos = texto.replace(/[^0-9]/g, "");
 
-      lecturas.push(
-        "Casilla " + (i + 1) + ": " + digitos
-      );
+      lecturas.push("Casilla " + (i + 1) + ": " + digitos);
 
       if (digitos.length !== 4) {
         return {
           ok: false,
-          motivo:
-            "Casilla " + (i + 1) +
+          motivo: "Casilla " + (i + 1) +
             " incorrecta. Lectura: " + digitos +
             ". " + lecturas.join(" | ")
         };
@@ -1108,6 +1098,7 @@ const h = Math.floor(canvas.height * 0.043);
     });
   }
 }
+
 
 
 

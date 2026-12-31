@@ -1185,7 +1185,45 @@ const turno=detectarTurnoOCR99(texto);
 
 // LEER LAS SIETE CASILLAS DE LA PRIMERA FILA
 const fila=await extraerPrimeraFilaOCR99(canvas,worker);
+// CONTROL OBLIGATORIO ANTES DE GUARDAR
+          
+if(
+  !fila ||
+  fila.ok!==true ||
+  !Array.isArray(fila.nums) ||
+  fila.nums.length!==7
+){
+  omitidas++;
 
+  motivos.push(
+    "Página "+pagina+": "+
+    (fila?.motivo || "Primera fila incompleta.")
+  );
+
+  continue;
+}
+
+if(!fecha || !turno){
+  omitidas++;
+
+  motivos.push(
+    "Página "+pagina+
+    ": falta fecha o turno. No se guardó."
+  );
+
+  continue;
+}
+
+if(fila.nums.some(n=>!/^\d{4}$/.test(String(n)))){
+  omitidas++;
+
+  motivos.push(
+    "Página "+pagina+
+    ": hay cuaternos inválidos. No se guardó."
+  );
+
+  continue;
+      }
 
         for(let i=0;i<7;i++){
 
